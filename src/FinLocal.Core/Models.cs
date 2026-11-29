@@ -65,7 +65,7 @@ public sealed record AppSettings(
 {
     public static AppSettings Default => new(
         Theme: "light",
-        Currency: "€",
+        Currency: "EUR",
         ActiveYear: DateTime.Today.Year,
         OllamaUrl: "http://127.0.0.1:11434",
         OllamaModel: "qwen2.5:7b",

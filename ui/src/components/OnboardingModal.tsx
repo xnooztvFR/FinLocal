@@ -1,176 +1,94 @@
 import { useState } from 'react';
-import { ArrowRight, Eye, FileSpreadsheet, Lock, ShieldCheck, Sparkles } from 'lucide-react';
+import { FileSpreadsheet, Sparkles, SquarePen } from 'lucide-react';
+import { callHost } from '../api';
+import { CURRENCIES } from '../format';
+import { useApp } from '../store';
+import type { AppSettings, ExcelImportResult, YearSnapshot } from '../types';
+import { Modal } from './ui';
 
-interface Props {
-  desktopBudgetPath: string | null;
-  defaultYear: number;
-  onImportExcel: (filePath: string | null, year: number) => Promise<void>;
-  onStartFresh: (displayName: string) => Promise<void>;
-  onLoadDemo: (displayName: string, year: number) => Promise<void>;
-}
-
-export function OnboardingModal({
-  desktopBudgetPath,
-  defaultYear,
-  onImportExcel,
-  onStartFresh,
-  onLoadDemo,
-}: Props) {
-  const [year, setYear] = useState(defaultYear);
-  const [displayName, setDisplayName] = useState('');
+export function OnboardingModal() {
+  const { boot, settings, year, currency, run, replaceAll, toast } = useApp();
+  const [name, setName] = useState(settings.displayName);
+  const [cur, setCur] = useState(currency);
   const [busy, setBusy] = useState(false);
 
-  async function run(fn: () => Promise<void>) {
+  async function finish(res: { settings: AppSettings; snapshot: YearSnapshot } | undefined, msg: string) {
+    if (!res) return;
+    const s = { ...res.settings, currency: cur, displayName: name.trim(), onboarded: true };
+    const saved = await run(() => callHost<AppSettings>('settings.save', s as unknown as Record<string, unknown>));
+    replaceAll(saved ?? s, res.snapshot);
+    toast(msg);
+  }
+
+  async function start(kind: 'fresh' | 'demo' | 'excel', filePath: string | null = null) {
     setBusy(true);
     try {
-      await fn();
+      if (kind === 'fresh') {
+        const res = await run(() => callHost<{ settings: AppSettings; snapshot: YearSnapshot }>('onboarding.startFresh', { displayName: name.trim() }), 'Démarrage');
+        await finish(res, 'C’est parti ! Ajoutez vos revenus et charges dans la page Année.');
+      } else if (kind === 'demo') {
+        const res = await run(() => callHost<{ settings: AppSettings; snapshot: YearSnapshot }>('onboarding.loadDemo', { displayName: name.trim(), year }), 'Exemple');
+        await finish(res, 'Budget d’exemple chargé. Vous pourrez tout effacer depuis les paramètres.');
+      } else {
+        const res = await run(() => callHost<ExcelImportResult>('excel.pickAndImport', { filePath, year, replace: true }), 'Import Excel');
+        if (res && !res.cancelled && res.settings && res.snapshot) {
+          await finish({ settings: res.settings, snapshot: res.snapshot }, `Excel importé : ${res.summary?.entriesImported ?? 0} montant(s).`);
+        }
+      }
     } finally {
       setBusy(false);
     }
   }
 
+  const choice = (icon: React.ReactNode, title: string, text: string, onClick: () => void, primary = false) => (
+    <button
+      className="row"
+      onClick={onClick}
+      disabled={busy}
+      style={{
+        gap: 14,
+        padding: '14px 16px',
+        border: 0,
+        borderRadius: 14,
+        textAlign: 'left',
+        background: primary ? 'var(--accent-wash)' : 'var(--sunk)',
+        boxShadow: primary ? 'inset 0 0 0 1.5px var(--accent)' : 'none',
+      }}
+    >
+      <span className="avatar tone-fixed" style={{ width: 40, height: 40, background: 'var(--surface)' }}>{icon}</span>
+      <span className="grow">
+        <span style={{ display: 'block', fontSize: 15, fontWeight: 600 }}>{title}</span>
+        <span className="muted" style={{ display: 'block', fontSize: 13 }}>{text}</span>
+      </span>
+    </button>
+  );
+
   return (
-    <div className="modal-backdrop">
-      <div className="modal-card" style={{ maxWidth: 680 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 14 }}>
-          <img src="./finlocal-icon.png" alt="FinLocal" className="brand-logo" style={{ width: 48, height: 48 }} />
-          <div>
-            <h2 style={{ margin: 0, fontSize: 22, letterSpacing: '-0.025em' }}>Bienvenue sur FinLocal</h2>
-            <p style={{ margin: '2px 0 0', color: 'var(--text-2)', fontSize: 13.5 }}>
-              Pilotez votre budget en toute simplicité — 100 % local, privé et sans abonnement.
-            </p>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 18 }}>
-          <span className="pill pill-green">
-            <ShieldCheck size={13} /> 100 % sur votre PC
-          </span>
-          <span className="pill pill-blue">
-            <Lock size={13} /> Aucun compte ni cloud
-          </span>
-          <span className="pill pill-neutral">
-            <FileSpreadsheet size={13} /> Compatible Excel & CSV bancaire
-          </span>
-        </div>
-
-        <label className="field" style={{ marginBottom: 16 }}>
-          <span className="field-label">Votre prénom (optionnel — affiché uniquement en local)</span>
-          <input
-            className="input"
-            placeholder="Ex. Camille"
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-          />
+    <Modal title="Bienvenue dans FinLocal" locked headExtra={<img src="./finlocal-icon.png" alt="" width={36} height={36} style={{ borderRadius: 9 }} />}>
+      <p className="muted" style={{ lineHeight: 1.55 }}>
+        Vos finances restent sur cet ordinateur : pas de compte, pas de cloud. Deux réglages, puis choisissez comment commencer.
+      </p>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 200px', gap: 12 }}>
+        <label className="field">
+          Votre prénom (facultatif)
+          <input className="input" value={name} autoFocus onChange={(e) => setName(e.target.value)} />
         </label>
-
-        {desktopBudgetPath && (
-          <div
-            className="card"
-            style={{
-              marginBottom: 14,
-              borderColor: 'var(--blue)',
-              background: 'var(--blue-soft)',
-              padding: 16,
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <div style={{ flex: 1, minWidth: 220 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 700, marginBottom: 3 }}>
-                  <FileSpreadsheet size={16} color="var(--blue)" />
-                  Budget.xlsx détecté sur votre bureau
-                </div>
-                <div style={{ fontSize: 12.5, color: 'var(--text-2)' }}>
-                  Importez vos catégories, montants et formules de partage en 1 clic (le fichier Excel d’origine n’est jamais modifié).
-                </div>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input
-                  type="number"
-                  className="input num"
-                  style={{ width: 84 }}
-                  value={year}
-                  onChange={(e) => setYear(Number(e.target.value) || defaultYear)}
-                  min={2020}
-                  max={2035}
-                />
-                <button
-                  className="btn btn-primary"
-                  disabled={busy}
-                  onClick={() => run(() => onImportExcel(desktopBudgetPath, year))}
-                >
-                  Importer <ArrowRight size={14} />
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="grid-3">
-          <div className="card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div className="icon-badge icon-badge-green">
-              <Sparkles size={17} />
-            </div>
-            <div style={{ fontWeight: 700 }}>Démarrer à zéro</div>
-            <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-2)', flex: 1 }}>
-              Crée un budget propre avec des catégories prêtes à l’emploi (Revenus, Fixes, Variables).
-            </p>
-            <button
-              className="btn btn-primary"
-              disabled={busy}
-              onClick={() => run(() => onStartFresh(displayName))}
-            >
-              Créer mon budget
-            </button>
-          </div>
-
-          <div className="card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div className="icon-badge icon-badge-blue">
-              <Eye size={17} />
-            </div>
-            <div style={{ fontWeight: 700 }}>Explorer un exemple</div>
-            <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-2)', flex: 1 }}>
-              Charge un budget fictif complet pour découvrir immédiatement les graphiques, le tableau et les règles.
-            </p>
-            <button
-              className="btn"
-              disabled={busy}
-              onClick={() => run(() => onLoadDemo(displayName, year))}
-            >
-              Voir l’exemple
-            </button>
-          </div>
-
-          <div className="card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div className="icon-badge icon-badge-indigo">
-              <FileSpreadsheet size={17} />
-            </div>
-            <div style={{ fontWeight: 700 }}>Importer un Excel</div>
-            <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-2)', flex: 1 }}>
-              Importez un classeur <code>.xlsx</code> existant sur l’année {year}.
-            </p>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input
-                type="number"
-                className="input num"
-                style={{ width: 76, padding: '0 8px' }}
-                value={year}
-                onChange={(e) => setYear(Number(e.target.value) || defaultYear)}
-                min={2020}
-                max={2035}
-              />
-              <button
-                className="btn"
-                style={{ flex: 1 }}
-                disabled={busy}
-                onClick={() => run(() => onImportExcel(null, year))}
-              >
-                Choisir…
-              </button>
-            </div>
-          </div>
-        </div>
+        <label className="field">
+          Devise
+          <select className="select" value={cur} onChange={(e) => setCur(e.target.value)}>
+            {CURRENCIES.map((c) => (
+              <option key={c.code} value={c.code}>{c.code}, {c.name}</option>
+            ))}
+          </select>
+        </label>
       </div>
-    </div>
+      <div className="stack" style={{ gap: 8 }}>
+        {boot.desktopBudgetPath &&
+          choice(<FileSpreadsheet size={18} />, 'Reprendre mon Budget.xlsx', 'Trouvé sur votre bureau : catégories, montants et règles sont importés.', () => start('excel', boot.desktopBudgetPath), true)}
+        {choice(<SquarePen size={18} />, 'Partir de zéro', 'Des catégories courantes sont créées, à adapter librement.', () => start('fresh'), !boot.desktopBudgetPath)}
+        {choice(<FileSpreadsheet size={18} />, 'Importer un tableau Excel', 'Choisissez un classeur .xlsx existant.', () => start('excel'))}
+        {choice(<Sparkles size={18} />, 'Explorer avec un exemple', 'Un budget fictif pour tout essayer. Effaçable ensuite.', () => start('demo'))}
+      </div>
+    </Modal>
   );
 }

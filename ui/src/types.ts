@@ -163,3 +163,10 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
 }
+
+export interface ExcelImportResult {
+  cancelled: boolean;
+  summary?: ExcelImportSummary;
+  settings?: AppSettings;
+  snapshot?: YearSnapshot;
+}

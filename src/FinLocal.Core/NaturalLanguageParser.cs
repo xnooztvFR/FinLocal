@@ -188,7 +188,7 @@ public static partial class NaturalLanguageParser
         return (best, Math.Min(0.95, bestScore));
     }
 
-    [GeneratedRegex(@"([+-]?)\s*(\d+(?:[.,]\d{1,2})?)\s*(€|eur|euros?)?", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"([+-]?)\s*(\d+(?:[.,]\d{1,2})?)\s*(€|\$|£|eur|euros?|dollars?|usd|cad|chf)?", RegexOptions.IgnoreCase)]
     private static partial Regex AmountRegex();
 
     [GeneratedRegex(@"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b")]
@@ -197,7 +197,7 @@ public static partial class NaturalLanguageParser
     [GeneratedRegex(@"\b(avant[- ]hier|hier|aujourd'?hui|demain)\b", RegexOptions.IgnoreCase)]
     private static partial Regex RelativeDateWordRegex();
 
-    [GeneratedRegex(@"\b(euros?|eur)\b|€", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(euros?|eur|dollars?|usd|cad|chf)\b|€|\$|£", RegexOptions.IgnoreCase)]
     private static partial Regex CurrencyTokenRegex();
 
     [GeneratedRegex(@"\s+")]

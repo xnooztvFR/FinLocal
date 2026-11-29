@@ -247,4 +247,30 @@ public sealed class CoreTests : IDisposable
         foreach (var r in snap.TransferRules)
             Console.WriteLine($"RULE items={r.Rule.Items.Count}");
     }
+
+    [Fact]
+    public void Currency_SymbolsAndForeignAmounts()
+    {
+        Assert.Equal("€", CurrencyInfo.ToSymbol("EUR"));
+        Assert.Equal("€", CurrencyInfo.ToSymbol("€"));
+        Assert.Equal("$ CA", CurrencyInfo.ToSymbol("cad"));
+        Assert.Equal("€", CurrencyInfo.ToSymbol(""));
+
+        var db = CreateDb();
+        db.SeedDefaultTemplateIfEmpty();
+        var cats = db.GetCategories();
+
+        var csv = "Date;Libellé;Montant\n" +
+                  "05/11/2026;GROCERY STORE;-45,20 $\n" +
+                  "06/11/2026;PAYROLL;2 100,00 CAD\n";
+        var rows = BankCsvImportService.ParseCsvText(csv, cats, []);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(45.20m, rows[0].Amount);
+        Assert.False(rows[0].IsIncome);
+        Assert.Equal(2100m, rows[1].Amount);
+        Assert.True(rows[1].IsIncome);
+
+        var r = NaturalLanguageParser.ParseOffline("2 pizzas 28$ resto", cats, new DateOnly(2026, 11, 29));
+        Assert.Equal(28m, r.Amount);
+    }
 }

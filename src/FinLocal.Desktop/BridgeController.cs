@@ -303,7 +303,7 @@ public sealed class BridgeController
         if (string.IsNullOrWhiteSpace(path))
             return new { cancelled = true };
 
-        var currency = _db.GetSettings().Currency;
+        var currency = CurrencyInfo.ToSymbol(_db.GetSettings().Currency);
         await Task.Run(() => BudgetExcelService.ExportBudgetExcel(_db, year, path, currency));
         return new { cancelled = false, path };
     }

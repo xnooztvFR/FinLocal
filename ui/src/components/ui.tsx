@@ -1,0 +1,130 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+import { X } from 'lucide-react';
+
+/* ───────────── Modal ───────────── */
+
+interface ModalProps {
+  title: string;
+  onClose?: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+  wide?: boolean;
+  /** Empêche la fermeture par Échap / clic extérieur (mise à jour obligatoire). */
+  locked?: boolean;
+  headExtra?: ReactNode;
+  bodyClassName?: string;
+}
+
+export function Modal({ title, onClose, children, footer, wide, locked, headExtra, bodyClassName }: ModalProps) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    const first = ref.current?.querySelector<HTMLElement>('[autofocus], input, select, textarea, button:not(.icon-btn)');
+    first?.focus();
+    return () => prev?.focus?.();
+  }, []);
+
+  useEffect(() => {
+    if (locked || !onClose) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [locked, onClose]);
+
+  return (
+    <div
+      className="overlay"
+      onMouseDown={(e) => {
+        if (!locked && onClose && e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div ref={ref} role="dialog" aria-modal="true" aria-label={title} className={`modal ${wide ? 'modal-wide' : ''}`}>
+        <div className="modal-head">
+          <h2 className="modal-title">{title}</h2>
+          {headExtra}
+          {!locked && onClose && (
+            <button className="icon-btn boxed" style={{ width: 40, height: 40 }} onClick={onClose} aria-label="Fermer">
+              <X size={18} />
+            </button>
+          )}
+        </div>
+        <div className={`modal-body ${bodyClassName ?? ''}`}>{children}</div>
+        {footer && <div className="modal-foot">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+/* ───────────── Switch ───────────── */
+
+export function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <span className="switch">
+      <input type="checkbox" role="switch" checked={checked} aria-label={label} onChange={(e) => onChange(e.target.checked)} />
+      <span className="track" />
+      <span className="knob" />
+    </span>
+  );
+}
+
+/* ───────────── Segmented ───────────── */
+
+export function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+  label: string;
+}) {
+  return (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} aria-pressed={value === o.value} onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/* ───────────── Logo ───────────── */
+
+export function Logo({ size = 28 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden="true">
+      <rect width="28" height="28" rx="8" fill="var(--ink)" />
+      <rect x="7" y="15" width="3.5" height="6" rx="1.2" fill="var(--side)" />
+      <rect x="12.25" y="10" width="3.5" height="11" rx="1.2" fill="var(--side)" />
+      <rect x="17.5" y="7" width="3.5" height="14" rx="1.2" fill="#7D97FF" />
+    </svg>
+  );
+}
+
+/* ───────────── Helpers ───────────── */
+
+export function initialOf(label: string): string {
+  const m = label.trim().match(/[\p{L}\p{N}]/u);
+  return m ? m[0].toUpperCase() : '·';
+}
+
+/** Vrai si l’élément actif est un champ de saisie (pour ne pas voler les raccourcis). */
+export function isTyping(): boolean {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+export function anyModalOpen(): boolean {
+  return document.querySelector('.overlay') !== null;
+}

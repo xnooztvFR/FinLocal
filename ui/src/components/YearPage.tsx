@@ -1,0 +1,616 @@
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Copy, Download, FileSpreadsheet, Plus } from 'lucide-react';
+import { callHost } from '../api';
+import { capitalize, evalSimpleAmount, formatMoney, MONTHS_LONG, MONTHS_SHORT, sectionColorVar, sectionLabel, toEditable } from '../format';
+import { activeMonthCount, lastElapsedMonth, useApp } from '../store';
+import type { CategoryRecord, CategorySection, CategoryYearRow, ExcelImportResult, TransactionRecord, YearSnapshot } from '../types';
+import { CategoryModal, emptyCategory } from './CategoryModal';
+import { MonthRibbon } from './MonthRibbon';
+import { Segmented } from './ui';
+
+type View = 'category' | 'grid';
+interface Editing {
+  catId: number;
+  month: number;
+}
+
+const SECTIONS: CategorySection[] = ['income', 'fixed', 'variable'];
+
+export function YearPage() {
+  const app = useApp();
+  const { snapshot, year, month, setMonth, currency, changeYear, setSnapshot, toast, run, confirm, navigate, replaceAll } = app;
+  const [view, setView] = useState<View>(() => (localStorage.getItem('fl.yearView') as View) || 'category');
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [draft, setDraft] = useState('');
+  const [catModal, setCatModal] = useState<CategoryRecord | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('fl.yearView', view);
+    } catch {
+      /* stockage indisponible */
+    }
+  }, [view]);
+
+  const last = lastElapsedMonth(year);
+  const activeCount = activeMonthCount(snapshot.months, last);
+
+  const sections = useMemo(
+    () =>
+      SECTIONS.map((section) => {
+        const rows = snapshot.rows.filter((r) => r.category.section === section && (!r.category.isArchived || r.annualTotal !== 0));
+        const monthTotals = Array.from({ length: 12 }, (_, i) => rows.reduce((s, r) => s + r.months[i].total, 0));
+        const total = monthTotals.reduce((a, b) => a + b, 0);
+        return { section, rows, monthTotals, total };
+      }),
+    [snapshot]
+  );
+
+  const editableOrder = useMemo(() => sections.flatMap((s) => s.rows.map((r) => r.category.id)), [sections]);
+
+  function startEdit(row: CategoryYearRow, mo: number) {
+    setEditing({ catId: row.category.id, month: mo });
+    setDraft(toEditable(row.months[mo - 1].total));
+  }
+
+  async function commit(next?: 'down' | 'right' | 'up') {
+    if (!editing) return;
+    const row = snapshot.rows.find((r) => r.category.id === editing.catId);
+    if (!row) return setEditing(null);
+    const value = draft.trim() === '' ? 0 : evalSimpleAmount(draft);
+    if (value === null) {
+      toast('Montant illisible. Exemples acceptés : 42,50 ou 30+12,5', { kind: 'error' });
+      return;
+    }
+    const old = row.months[editing.month - 1].total;
+    const target = editing;
+    moveEditor(target, next);
+    if (Math.abs(value - old) < 0.005) return;
+    const snap = await run(
+      () => callHost<YearSnapshot>('budget.setCell', { categoryId: target.catId, year, month: target.month, amount: value }),
+      'Enregistrement'
+    );
+    if (!snap) return;
+    setSnapshot(snap);
+    toast(`${row.category.name}, ${MONTHS_LONG[target.month - 1]} : ${formatMoney(value, currency)}`, {
+      action: {
+        label: 'Annuler',
+        run: async () => {
+          const back = await run(() => callHost<YearSnapshot>('budget.setCell', { categoryId: target.catId, year, month: target.month, amount: old }));
+          if (back) setSnapshot(back);
+        },
+      },
+    });
+  }
+
+  function moveEditor(from: Editing, dir?: 'down' | 'right' | 'up') {
+    if (!dir) return setEditing(null);
+    if (dir === 'right' && view === 'grid' && from.month < 12) {
+      const row = snapshot.rows.find((r) => r.category.id === from.catId)!;
+      setEditing({ catId: from.catId, month: from.month + 1 });
+      setDraft(toEditable(row.months[from.month].total));
+      return;
+    }
+    const idx = editableOrder.indexOf(from.catId);
+    const nextIdx = dir === 'up' ? idx - 1 : idx + 1;
+    const nextId = editableOrder[nextIdx];
+    if (nextId === undefined) return setEditing(null);
+    const nextRow = snapshot.rows.find((r) => r.category.id === nextId)!;
+    setEditing({ catId: nextId, month: from.month });
+    setDraft(toEditable(nextRow.months[from.month - 1].total));
+  }
+
+  async function copyPrevMonth() {
+    const fromY = month === 1 ? year - 1 : year;
+    const fromM = month === 1 ? 12 : month - 1;
+    const ok = await confirm({
+      title: `Reprendre ${MONTHS_LONG[fromM - 1]} ?`,
+      message: `Les revenus et charges fixes de ${MONTHS_LONG[fromM - 1]} seront recopiés en ${MONTHS_LONG[month - 1]}. Les montants déjà saisis en ${MONTHS_LONG[month - 1]} sont conservés.`,
+      confirmLabel: 'Recopier',
+    });
+    if (!ok) return;
+    const res = await run(
+      () => callHost<{ copied: number; snapshot: YearSnapshot }>('budget.copyMonth', { fromYear: fromY, fromMonth: fromM, toYear: year, toMonth: month, overwrite: false }),
+      'Copie du mois'
+    );
+    if (!res) return;
+    if (res.snapshot.year === year) setSnapshot(res.snapshot);
+    toast(res.copied > 0 ? `${res.copied} montant(s) repris de ${MONTHS_LONG[fromM - 1]}.` : 'Rien à recopier : tout était déjà rempli.', { kind: res.copied > 0 ? 'success' : 'info' });
+  }
+
+  async function importExcel() {
+    const res = await run(() => callHost<ExcelImportResult>('excel.pickAndImport', { filePath: null, year, replace: false }), 'Import Excel');
+    if (!res || res.cancelled || !res.settings || !res.snapshot) return;
+    replaceAll(res.settings, res.snapshot);
+    const s = res.summary;
+    toast(`Excel importé : ${s?.categoriesCreated ?? 0} catégorie(s), ${s?.entriesImported ?? 0} montant(s).`);
+  }
+
+  async function exportExcel() {
+    const res = await run(() => callHost<{ cancelled: boolean; path?: string }>('excel.export', { year }), 'Export Excel');
+    if (res && !res.cancelled) toast(`Exporté : ${res.path}`);
+  }
+
+  const savedSoFar = snapshot.months.slice(0, Math.max(last, 1)).reduce((s, m) => s + m.netSavings, 0);
+  const netMax = Math.max(1, ...snapshot.months.map((m) => Math.abs(m.netSavings)));
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <div className="row" style={{ gap: 4 }}>
+          <button className="icon-btn" onClick={() => changeYear(year - 1, 12)} aria-label="Année précédente">
+            <ChevronLeft size={18} />
+          </button>
+          <h1 className="page-title num">Année {year}</h1>
+          <button className="icon-btn" onClick={() => changeYear(year + 1, 1)} aria-label="Année suivante">
+            <ChevronRight size={18} />
+          </button>
+        </div>
+        <div className="grow" />
+        <Segmented<View>
+          label="Affichage"
+          value={view}
+          onChange={(v) => {
+            setEditing(null);
+            setView(v);
+          }}
+          options={[
+            { value: 'category', label: 'Par catégorie' },
+            { value: 'grid', label: 'Grille de 12 mois' },
+          ]}
+        />
+        <button className="btn" onClick={copyPrevMonth} title="Recopier les revenus et charges fixes du mois précédent">
+          <Copy size={16} /> Reprendre le mois précédent
+        </button>
+        <button className="icon-btn boxed" onClick={importExcel} title="Importer un classeur Excel" aria-label="Importer un classeur Excel">
+          <FileSpreadsheet size={18} />
+        </button>
+        <button className="icon-btn boxed" onClick={exportExcel} title="Exporter vers Excel" aria-label="Exporter vers Excel">
+          <Download size={18} />
+        </button>
+      </header>
+
+      <div className="row" style={{ gap: 28, flexWrap: 'wrap' }}>
+        <MonthRibbon showYear={false} />
+        <div className="num">
+          <div className="muted" style={{ fontSize: 14 }}>{year === new Date().getFullYear() ? 'Épargné depuis janvier' : `Épargné en ${year}`}</div>
+          <div style={{ fontSize: 30, fontWeight: 600, letterSpacing: '-0.03em', color: savedSoFar >= 0 ? 'var(--pos)' : 'var(--neg)' }}>
+            {formatMoney(savedSoFar, currency, { decimals: 'none' })}
+          </div>
+        </div>
+      </div>
+
+      {view === 'category' ? (
+        <>
+          {sections.map((sec) => (
+            <section className="card" style={{ padding: '6px 26px 10px' }} key={sec.section}>
+              <div className="year-grid year-head num">
+                <h2 className="row" style={{ fontSize: 17, fontWeight: 600, gap: 10 }}>
+                  <span className="dot" style={{ width: 10, height: 10, borderRadius: 3, background: sectionColorVar(sec.section) }} />
+                  {sectionLabel(sec.section)}
+                  <button className="icon-btn" style={{ width: 32, height: 32 }} aria-label={`Ajouter une catégorie dans ${sectionLabel(sec.section)}`} title="Ajouter une catégorie" onClick={() => setCatModal(emptyCategory(sec.section))}>
+                    <Plus size={16} />
+                  </button>
+                </h2>
+                <div className="faint hide-narrow" style={{ fontSize: 13 }}>Sur 12 mois</div>
+                <HeadStat label={capitalize(MONTHS_LONG[month - 1])} value={formatMoney(sec.monthTotals[month - 1], currency)} strong />
+                <HeadStat label="Moyenne par mois" value={formatMoney(sec.total / activeCount, currency)} />
+                <HeadStat label={`Total ${year}`} value={formatMoney(sec.total, currency)} className="hide-narrow" />
+              </div>
+
+              {sec.rows.length === 0 && (
+                <p className="faint" style={{ fontSize: 14, padding: '16px 0' }}>
+                  Aucune catégorie.{' '}
+                  <button className="link-btn" onClick={() => setCatModal(emptyCategory(sec.section))}>Ajouter une catégorie</button>
+                </p>
+              )}
+
+              {sec.rows.map((row) => (
+                <CategoryRow
+                  key={row.category.id}
+                  row={row}
+                  month={month}
+                  last={last}
+                  activeCount={activeCount}
+                  editing={editing?.catId === row.category.id && editing.month === month}
+                  draft={draft}
+                  setDraft={setDraft}
+                  onEdit={() => startEdit(row, month)}
+                  onCommit={commit}
+                  onCancel={() => setEditing(null)}
+                  onPickMonth={setMonth}
+                  onOpenCategory={() => setCatModal(row.category)}
+                  onSeeOps={() => navigate('operations', { categoryId: row.category.id, month })}
+                />
+              ))}
+            </section>
+          ))}
+
+          {snapshot.transferRules.length > 0 && (
+            <section className="card" style={{ padding: '6px 26px 10px' }}>
+              <div className="year-grid year-head num">
+                <h2 className="row" style={{ fontSize: 17, fontWeight: 600, gap: 10 }}>
+                  <span className="dot" style={{ width: 10, height: 10, borderRadius: 3, background: 'var(--ink-3)' }} />
+                  Virements calculés
+                </h2>
+                <div className="hide-narrow" />
+                <div />
+                <div />
+                <div className="hide-narrow" />
+              </div>
+              {snapshot.transferRules.map((r) => {
+                const max = Math.max(1, ...r.months.map(Math.abs));
+                return (
+                  <div className="year-grid year-row num" key={r.rule.id} style={{ opacity: r.rule.isActive ? 1 : 0.55 }}>
+                    <div className="name">
+                      <button className="link-btn" style={{ color: 'var(--ink)', fontSize: 15 }} onClick={() => navigate('rules')}>{r.rule.name}</button>
+                    </div>
+                    <Spark values={r.months} max={max} month={month} last={last} color="var(--ink-3)" onPick={setMonth} />
+                    <div style={{ textAlign: 'right' }}>
+                      <div style={{ fontSize: 15, fontWeight: 600 }}>{formatMoney(r.months[month - 1], currency)}</div>
+                      <div className="faint" style={{ fontSize: 12 }}>{r.rule.isActive ? 'Calculé par une règle' : 'Règle en pause'}</div>
+                    </div>
+                    <div className="muted" style={{ textAlign: 'right' }}>{formatMoney(r.annualTotal / activeCount, currency)}</div>
+                    <div className="muted hide-narrow" style={{ textAlign: 'right' }}>{formatMoney(r.annualTotal, currency)}</div>
+                  </div>
+                );
+              })}
+            </section>
+          )}
+
+          <section className="net-card">
+            <div className="year-grid num" style={{ minHeight: 76 }}>
+              <h2 style={{ fontSize: 17, fontWeight: 600 }}>Épargne du mois</h2>
+              <div className="spark hide-narrow" aria-hidden="true" style={{ height: 30 }}>
+                {snapshot.months.map((m, i) => (
+                  <span
+                    key={i}
+                    style={{
+                      height: Math.max(3, Math.round((Math.abs(m.netSavings) / netMax) * 30)),
+                      background: i + 1 === month ? (m.netSavings < 0 ? 'var(--neg)' : 'var(--pos-bright)') : undefined,
+                    }}
+                  />
+                ))}
+              </div>
+              <div style={{ textAlign: 'right', fontSize: 22, fontWeight: 600, letterSpacing: '-0.02em' }}>
+                {formatMoney(snapshot.months[month - 1].netSavings, currency)}
+              </div>
+              <div style={{ textAlign: 'right', opacity: 0.75 }}>{formatMoney(snapshot.annual.netSavings / activeCount, currency)}</div>
+              <div className="hide-narrow" style={{ textAlign: 'right', opacity: 0.75 }}>{formatMoney(snapshot.annual.netSavings, currency)}</div>
+            </div>
+          </section>
+        </>
+      ) : (
+        <FullGrid
+          sections={sections}
+          month={month}
+          editing={editing}
+          draft={draft}
+          setDraft={setDraft}
+          onEdit={startEdit}
+          onCommit={commit}
+          onCancel={() => setEditing(null)}
+          onPickMonth={setMonth}
+        />
+      )}
+
+      {catModal && <CategoryModal initial={catModal} onClose={() => setCatModal(null)} />}
+    </div>
+  );
+}
+
+function HeadStat({ label, value, strong, className }: { label: string; value: string; strong?: boolean; className?: string }) {
+  return (
+    <div className={className} style={{ textAlign: 'right' }}>
+      <div className="faint" style={{ fontSize: 12 }}>{label}</div>
+      <div style={strong ? { fontSize: 17, fontWeight: 600 } : { fontSize: 15, fontWeight: 500, color: 'var(--ink-2)' }}>{value}</div>
+    </div>
+  );
+}
+
+function Spark({ values, max, month, last, color, onPick }: { values: number[]; max: number; month: number; last: number; color: string; onPick: (m: number) => void }) {
+  return (
+    <div className="spark hide-narrow">
+      {values.map((v, i) => {
+        const future = i + 1 > last && v === 0;
+        return (
+          <button
+            key={i}
+            className={future ? 'future' : ''}
+            tabIndex={-1}
+            title={`${capitalize(MONTHS_SHORT[i])} : ${v.toLocaleString('fr-FR', { maximumFractionDigits: 2 })}`}
+            aria-label={`Voir ${MONTHS_LONG[i]}`}
+            onClick={() => onPick(i + 1)}
+            style={{
+              height: future ? 3 : Math.max(3, Math.round((Math.abs(v) / max) * 26)),
+              background: !future && i + 1 === month ? color : undefined,
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+interface RowProps {
+  row: CategoryYearRow;
+  month: number;
+  last: number;
+  activeCount: number;
+  editing: boolean;
+  draft: string;
+  setDraft: (v: string) => void;
+  onEdit: () => void;
+  onCommit: (next?: 'down' | 'right' | 'up') => void;
+  onCancel: () => void;
+  onPickMonth: (m: number) => void;
+  onOpenCategory: () => void;
+  onSeeOps: () => void;
+}
+
+function CategoryRow({ row, month, last, activeCount, editing, draft, setDraft, onEdit, onCommit, onCancel, onPickMonth, onOpenCategory, onSeeOps }: RowProps) {
+  const { currency } = useApp();
+  const cell = row.months[month - 1];
+  const max = Math.max(1, ...row.months.map((c) => Math.abs(c.total)));
+  const cat = row.category;
+  const over = cat.section !== 'income' && cat.monthlyBudget > 0 && cell.total > cat.monthlyBudget;
+
+  return (
+    <div className="year-grid year-row num">
+      <div className="name">
+        <button className="link-btn" style={{ color: 'var(--ink)', fontSize: 15, fontWeight: 500, textAlign: 'left' }} onClick={onOpenCategory} title="Modifier la catégorie">
+          <span>{cat.name}</span>
+        </button>
+      </div>
+      <Spark values={row.months.map((c) => c.total)} max={max} month={month} last={last} color={sectionColorVar(cat.section)} onPick={onPickMonth} />
+      <div style={{ position: 'relative', display: 'flex', justifyContent: 'flex-end' }}>
+        {editing ? (
+          <CellEditor
+            row={row}
+            month={month}
+            draft={draft}
+            setDraft={setDraft}
+            onCommit={onCommit}
+            onCancel={onCancel}
+            onSeeOps={onSeeOps}
+          />
+        ) : (
+          <button className="cell-btn" onClick={onEdit} title="Cliquer pour saisir le montant">
+            <div style={{ fontSize: 15, fontWeight: 600, color: over ? 'var(--neg)' : cell.total === 0 ? 'var(--ink-3)' : undefined }}>
+              {cell.total === 0 ? '—' : formatMoney(cell.total, currency)}
+            </div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              {cell.hasDetailedTransactions
+                ? `${cell.transactionCount} opération${cell.transactionCount > 1 ? 's' : ''}`
+                : cell.total !== 0
+                  ? 'Montant libre'
+                  : 'Saisir'}
+            </div>
+          </button>
+        )}
+      </div>
+      <div className="muted" style={{ textAlign: 'right' }}>{formatMoney(row.annualTotal / activeCount, currency)}</div>
+      <div className="muted hide-narrow" style={{ textAlign: 'right' }}>{formatMoney(row.annualTotal, currency)}</div>
+    </div>
+  );
+}
+
+function CellEditor({
+  row,
+  month,
+  draft,
+  setDraft,
+  onCommit,
+  onCancel,
+  onSeeOps,
+  compact,
+}: {
+  row: CategoryYearRow;
+  month: number;
+  draft: string;
+  setDraft: (v: string) => void;
+  onCommit: (next?: 'down' | 'right' | 'up') => void;
+  onCancel: () => void;
+  onSeeOps?: () => void;
+  compact?: boolean;
+}) {
+  const { year, currency } = useApp();
+  const ref = useRef<HTMLInputElement>(null);
+  const [dated, setDated] = useState<{ count: number; sum: number } | null>(null);
+  const cell = row.months[month - 1];
+  const committed = useRef(false);
+
+  useEffect(() => {
+    ref.current?.focus();
+    ref.current?.select();
+  }, [row.category.id, month]);
+
+  useEffect(() => {
+    setDated(null);
+    if (!cell.hasDetailedTransactions) return;
+    let alive = true;
+    callHost<TransactionRecord[]>('transactions.list', { year, month, categoryId: row.category.id })
+      .then((list) => {
+        if (!alive) return;
+        const d = list.filter((t) => !t.isMonthlyBase);
+        setDated({ count: d.length, sum: d.reduce((s, t) => s + t.amount, 0) });
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [cell.hasDetailedTransactions, row.category.id, year, month]);
+
+  const preview = evalSimpleAmount(draft);
+  const showCalc = /[+\-*×]/.test(draft.replace(/^-/, '')) && preview !== null;
+
+  return (
+    <>
+      <input
+        ref={ref}
+        className={compact ? 'gcell' : 'cell-input'}
+        inputMode="decimal"
+        aria-label={`${row.category.name}, ${MONTHS_LONG[month - 1]}`}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            committed.current = true;
+            onCommit(e.shiftKey ? 'up' : 'down');
+          } else if (e.key === 'Tab') {
+            e.preventDefault();
+            committed.current = true;
+            onCommit(compact ? 'right' : e.shiftKey ? 'up' : 'down');
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            committed.current = true;
+            onCancel();
+          }
+        }}
+        onBlur={(e) => {
+          if (committed.current) return;
+          if ((e.relatedTarget as HTMLElement | null)?.closest('.popover')) return;
+          onCommit();
+        }}
+      />
+      {(dated || showCalc) && (
+        <div className="popover" role="note">
+          {showCalc && (
+            <div className="row num" style={{ fontWeight: 600, fontSize: 14 }}>
+              <span className="grow">Résultat</span>
+              {formatMoney(preview!, currency)}
+            </div>
+          )}
+          {dated && (
+            <div style={showCalc ? { marginTop: 10 } : undefined}>
+              <div style={{ fontWeight: 600, fontSize: 14 }}>
+                {row.category.name} en {MONTHS_LONG[month - 1]}
+              </div>
+              <div className="row num" style={{ marginTop: 8 }}>
+                <span className="grow" style={{ opacity: 0.8 }}>{dated.count} opération{dated.count > 1 ? 's' : ''} datée{dated.count > 1 ? 's' : ''}</span>
+                {formatMoney(dated.sum, currency)}
+              </div>
+              <div className="row num">
+                <span className="grow" style={{ opacity: 0.8 }}>Montant libre</span>
+                {formatMoney(cell.total - dated.sum, currency)}
+              </div>
+              <div className="sep">Changer ce total modifie seulement le montant libre. Vos opérations restent intactes.</div>
+              <div className="row" style={{ marginTop: 12, gap: 8 }}>
+                {onSeeOps && (
+                  <button className="pbtn grow" onMouseDown={(e) => e.preventDefault()} onClick={() => { committed.current = true; onCancel(); onSeeOps(); }}>
+                    Voir les opérations
+                  </button>
+                )}
+                <button className="pbtn solid" onMouseDown={(e) => e.preventDefault()} onClick={() => { committed.current = true; onCommit(); }}>
+                  Valider
+                </button>
+              </div>
+            </div>
+          )}
+          {!dated && <div className="sep" style={{ fontSize: 12 }}>Entrée pour valider, Échap pour annuler.</div>}
+        </div>
+      )}
+    </>
+  );
+}
+
+function FullGrid({
+  sections,
+  month,
+  editing,
+  draft,
+  setDraft,
+  onEdit,
+  onCommit,
+  onCancel,
+  onPickMonth,
+}: {
+  sections: { section: CategorySection; rows: CategoryYearRow[]; monthTotals: number[]; total: number }[];
+  month: number;
+  editing: Editing | null;
+  draft: string;
+  setDraft: (v: string) => void;
+  onEdit: (row: CategoryYearRow, mo: number) => void;
+  onCommit: (next?: 'down' | 'right' | 'up') => void;
+  onCancel: () => void;
+  onPickMonth: (m: number) => void;
+}) {
+  const { snapshot, currency } = useApp();
+  const fmt = (v: number) => (v === 0 ? '—' : formatMoney(v, currency, { decimals: 'auto' }));
+
+  return (
+    <section className="card" style={{ padding: '8px 20px 16px', overflowX: 'auto' }}>
+      <table className="full-grid">
+        <thead>
+          <tr>
+            <th style={{ minWidth: 190 }}>Catégorie</th>
+            {MONTHS_SHORT.map((m, i) => (
+              <th key={m} className={i + 1 === month ? 'cur' : ''}>
+                <button className="link-btn" style={{ color: 'inherit', fontSize: 12, fontWeight: 600 }} onClick={() => onPickMonth(i + 1)}>
+                  {capitalize(m)}
+                </button>
+              </th>
+            ))}
+            <th>Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sections.map((sec) => (
+            <Fragment key={sec.section}>
+              <tr>
+                <td colSpan={14} style={{ paddingTop: 14, height: 44, fontWeight: 600, fontSize: 14 }}>
+                  <span className="row" style={{ gap: 8 }}>
+                    <span className="dot" style={{ background: sectionColorVar(sec.section) }} />
+                    {sectionLabel(sec.section)}
+                  </span>
+                </td>
+              </tr>
+              {sec.rows.map((row) => (
+                <tr key={row.category.id}>
+                  <td style={{ fontWeight: 500 }}>{row.category.name}</td>
+                  {row.months.map((c, i) => {
+                    const isEd = editing?.catId === row.category.id && editing.month === i + 1;
+                    return (
+                      <td key={i} className={i + 1 === month ? 'cur' : ''} style={{ position: 'relative' }}>
+                        {isEd ? (
+                          <CellEditor row={row} month={i + 1} draft={draft} setDraft={setDraft} onCommit={onCommit} onCancel={onCancel} compact />
+                        ) : (
+                          <button className="gcell" onClick={() => onEdit(row, i + 1)} style={c.total === 0 ? { color: 'var(--ink-3)' } : undefined}>
+                            {fmt(c.total)}
+                            {c.hasDetailedTransactions && <span aria-hidden="true" style={{ display: 'inline-block', width: 5, height: 5, borderRadius: '50%', background: 'var(--accent)', marginLeft: 4, verticalAlign: 'middle' }} />}
+                          </button>
+                        )}
+                      </td>
+                    );
+                  })}
+                  <td style={{ fontWeight: 600 }}>{fmt(row.annualTotal)}</td>
+                </tr>
+              ))}
+              <tr className="total">
+                <td>Total</td>
+                {sec.monthTotals.map((v, i) => (
+                  <td key={i} className={i + 1 === month ? 'cur' : ''} style={{ paddingRight: 14 }}>{fmt(v)}</td>
+                ))}
+                <td>{fmt(sec.total)}</td>
+              </tr>
+            </Fragment>
+          ))}
+          <tr className="total" style={{ borderTop: '2px solid var(--line-strong)' }}>
+            <td>Épargne</td>
+            {snapshot.months.map((m, i) => (
+              <td key={i} className={i + 1 === month ? 'cur' : ''} style={{ paddingRight: 14, color: m.netSavings < 0 ? 'var(--neg)' : 'var(--pos)' }}>
+                {fmt(m.netSavings)}
+              </td>
+            ))}
+            <td style={{ color: snapshot.annual.netSavings < 0 ? 'var(--neg)' : 'var(--pos)' }}>{fmt(snapshot.annual.netSavings)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>
+        Cliquez une cellule pour saisir. Tab passe au mois suivant, Entrée à la ligne suivante. Le point bleu signale des opérations datées.
+      </p>
+    </section>
+  );
+}

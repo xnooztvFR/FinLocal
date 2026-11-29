@@ -1,611 +1,350 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { callHost } from './api';
+import { normalizeCurrency } from './format';
 import {
-  AlertCircle,
-  Bot,
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  Info,
-  LayoutDashboard,
-  ListOrdered,
-  Moon,
-  Plus,
-  Settings,
-  SlidersHorizontal,
-  Sun,
-  Table2,
-} from 'lucide-react';
-import { callHost, onHostEvent } from './api';
-import { AnnualSheetView } from './components/AnnualSheetView';
-import { AssistantView } from './components/AssistantView';
-import { DashboardView } from './components/DashboardView';
-import { OnboardingModal } from './components/OnboardingModal';
+  AppContext,
+  pickSmartMonth,
+  type AppCtx,
+  type ConfirmOptions,
+  type NavigateOptions,
+  type PageId,
+  type QuickAddPrefill,
+  type ToastOptions,
+} from './store';
+import type { AppSettings, BootstrapPayload, OllamaStatus, UpdateCheckResult, YearSnapshot } from './types';
+import { NAV, Sidebar } from './components/Sidebar';
+import { anyModalOpen, isTyping, Modal } from './components/ui';
+import { DashboardPage } from './components/DashboardPage';
+import { YearPage } from './components/YearPage';
+import { OperationsPage } from './components/OperationsPage';
+import { RulesPage } from './components/RulesPage';
+import { AnalysisPage } from './components/AnalysisPage';
+import { SettingsPage } from './components/SettingsPage';
 import { QuickAddModal } from './components/QuickAddModal';
-import { RulesAndPlansView } from './components/RulesAndPlansView';
-import { SettingsView } from './components/SettingsView';
-import { TransactionsView } from './components/TransactionsView';
-import { formatMoney, MONTHS_LONG } from './format';
-import type {
-  AppSettings,
-  BootstrapPayload,
-  ExcelImportSummary,
-  OllamaStatus,
-  UpdateCheckResult,
-  YearSnapshot,
-} from './types';
+import { OnboardingModal } from './components/OnboardingModal';
+import { UpdateModal } from './components/UpdateModal';
 
-export type PageId = 'dashboard' | 'sheet' | 'transactions' | 'rules' | 'assistant' | 'settings';
-export type ToastKind = 'success' | 'error' | 'info';
-
-interface NavItem {
-  id: PageId;
-  label: string;
-  subtitle: string;
-  group: 'main' | 'tools';
-  icon: typeof LayoutDashboard;
+interface ToastItem extends ToastOptions {
+  id: number;
+  msg: string;
 }
 
-const NAV: NavItem[] = [
-  {
-    id: 'dashboard',
-    label: 'Synthèse',
-    subtitle: 'Vue claire de vos revenus, charges et épargne du mois',
-    group: 'main',
-    icon: LayoutDashboard,
-  },
-  {
-    id: 'sheet',
-    label: 'Tableau annuel',
-    subtitle: 'Vue Janvier à Décembre façon Excel · cliquez pour éditer',
-    group: 'main',
-    icon: Table2,
-  },
-  {
-    id: 'transactions',
-    label: 'Opérations',
-    subtitle: 'Historique détaillé, édition rapide et import bancaire CSV',
-    group: 'main',
-    icon: ListOrdered,
-  },
-  {
-    id: 'rules',
-    label: 'Règles & Échéances',
-    subtitle: 'Virements partagés, paiements en N fois et plafonds budgétaires',
-    group: 'tools',
-    icon: SlidersHorizontal,
-  },
-  {
-    id: 'assistant',
-    label: 'Analyse & IA',
-    subtitle: 'Bilan automatique hors-ligne et assistant local Ollama',
-    group: 'tools',
-    icon: Bot,
-  },
-  {
-    id: 'settings',
-    label: 'Paramètres',
-    subtitle: 'Apparence, devise, sauvegardes SQLite, Excel et mises à jour',
-    group: 'tools',
-    icon: Settings,
-  },
-];
+const UPDATE_RECHECK_MS = 4 * 60 * 60 * 1000;
 
 export function App() {
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [snapshot, setSnapshot] = useState<YearSnapshot | null>(null);
   const [page, setPage] = useState<PageId>('dashboard');
-  const [month, setMonth] = useState<number>(() => new Date().getMonth() + 1);
-  const [txInitialCategory, setTxInitialCategory] = useState<number>(0);
-  const [quickAddOpen, setQuickAddOpen] = useState(false);
-  const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
+  const [month, setMonth] = useState(() => new Date().getMonth() + 1);
+  const [navState, setNavState] = useState<NavigateOptions>({});
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [confirmState, setConfirmState] = useState<(ConfirmOptions & { resolve: (v: boolean) => void }) | null>(null);
+  const [quickAdd, setQuickAdd] = useState<QuickAddPrefill | null>(null);
+  const [ollama, setOllama] = useState<OllamaStatus | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
-  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
-  const [toast, setToast] = useState<{ msg: string; kind: ToastKind } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const toastTimer = useRef<number | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [fatal, setFatal] = useState<string | null>(null);
+  const toastSeq = useRef(0);
+  const settingsRef = useRef<AppSettings | null>(null);
+  settingsRef.current = settings;
 
-  const showToast = useCallback((msg: string, kind: ToastKind = 'success') => {
-    if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    setToast({ msg, kind });
-    toastTimer.current = window.setTimeout(() => setToast(null), 3800);
-  }, []);
+  /* ───────────── Toasts / confirm ───────────── */
 
-  const navigateTo = useCallback((target: PageId, opts?: { categoryId?: number; month?: number }) => {
-    if (opts?.month) setMonth(opts.month);
-    if (target === 'transactions') {
-      setTxInitialCategory(opts?.categoryId ?? 0);
-    }
-    setPage(target);
-  }, []);
+  const dismissToast = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
+
+  const toast = useCallback(
+    (msg: string, opts: ToastOptions = {}) => {
+      const id = ++toastSeq.current;
+      setToasts((t) => [...t.slice(-2), { id, msg, ...opts }]);
+      const ms = opts.duration ?? (opts.action ? 7000 : opts.kind === 'error' ? 6000 : 3500);
+      window.setTimeout(() => dismissToast(id), ms);
+    },
+    [dismissToast]
+  );
+
+  const confirm = useCallback(
+    (opts: ConfirmOptions) => new Promise<boolean>((resolve) => setConfirmState({ ...opts, resolve })),
+    []
+  );
+
+  const run = useCallback(
+    async <T,>(fn: () => Promise<T>, errorPrefix?: string): Promise<T | undefined> => {
+      try {
+        return await fn();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast(errorPrefix ? `${errorPrefix} : ${msg}` : msg, { kind: 'error' });
+        return undefined;
+      }
+    },
+    [toast]
+  );
+
+  /* ───────────── Hôte ───────────── */
+
+  const applyTheme = (theme: string) => document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
 
   const refreshOllama = useCallback(async () => {
     try {
-      const st = await callHost<OllamaStatus>('ai.status');
-      setOllamaStatus(st);
+      setOllama(await callHost<OllamaStatus>('ai.status'));
     } catch {
-      setOllamaStatus(null);
+      setOllama(null);
     }
   }, []);
 
   const checkUpdates = useCallback(
-    async (silent = false) => {
+    async (silent: boolean) => {
       try {
         const res = await callHost<UpdateCheckResult>('updates.check');
         setUpdateInfo(res);
+        if (res.updateAvailable) setUpdateDismissed(false);
         if (!silent) {
-          if (res.updateAvailable) showToast(`Nouvelle version v${res.newVersion} disponible !`, 'info');
-          else if (res.isInstalled) showToast('FinLocal est déjà à jour.', 'success');
-          else showToast('Mode dev : auto-update actif via Setup.exe.', 'info');
+          if (res.updateAvailable) toast(`La version ${res.newVersion} est disponible.`, { kind: 'info' });
+          else if (res.error) toast(`Vérification impossible : ${res.error}`, { kind: 'error' });
+          else if (res.isInstalled) toast('FinLocal est à jour.');
+          else toast('Mode développement : les mises à jour passent par l’installeur.', { kind: 'info' });
         }
       } catch (err) {
-        if (!silent) showToast(err instanceof Error ? err.message : 'Erreur vérification MAJ', 'error');
+        if (!silent) toast(err instanceof Error ? err.message : 'Vérification impossible', { kind: 'error' });
       }
     },
-    [showToast]
+    [toast]
   );
 
-  async function applyUpdate() {
-    setUpdateProgress(0);
-    try {
-      await callHost('updates.apply');
-    } catch (err) {
-      setUpdateProgress(null);
-      showToast(err instanceof Error ? err.message : 'Échec de la mise à jour', 'error');
-    }
-  }
-
-  function pickSmartMonth(snap: YearSnapshot): number {
-    const activeMonths = snap.months.filter(
-      (m) => m.totalIncome !== 0 || m.totalFixed !== 0 || m.totalVariable !== 0
-    );
-    const cur = new Date().getMonth() + 1;
-    if (activeMonths.length === 0) return cur;
-    if (snap.year === new Date().getFullYear() && activeMonths.some((m) => m.month === cur)) {
-      return cur;
-    }
-    return activeMonths[activeMonths.length - 1].month;
-  }
-
   useEffect(() => {
-    const off = onHostEvent('update.progress', (d) => {
-      const pct = (d as { percent?: number })?.percent;
-      if (typeof pct === 'number') setUpdateProgress(pct);
-    });
-
     (async () => {
       try {
         const b = await callHost<BootstrapPayload>('app.bootstrap');
         setBoot(b);
         setSettings(b.settings);
         setSnapshot(b.yearSnapshot);
-        document.documentElement.setAttribute('data-theme', b.settings.theme);
+        applyTheme(b.settings.theme);
         setMonth(pickSmartMonth(b.yearSnapshot));
-
         refreshOllama();
-        if (b.settings.autoCheckUpdates) checkUpdates(true);
+        // La vérification des mises à jour est systématique : une nouvelle version est imposée.
+        checkUpdates(true);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Erreur d’initialisation');
+        setFatal(err instanceof Error ? err.message : 'Erreur au démarrage');
       }
     })();
-
-    return off;
+    const timer = window.setInterval(() => checkUpdates(true), UPDATE_RECHECK_MS);
+    return () => window.clearInterval(timer);
   }, [refreshOllama, checkUpdates]);
 
-  // Global keyboard shortcuts: Ctrl+K -> quick add, Alt+1..6 -> navigate
+  const saveSettings = useCallback(
+    async (patch: Partial<AppSettings>) => {
+      const cur = settingsRef.current;
+      if (!cur) return;
+      const next = { ...cur, ...patch };
+      setSettings(next);
+      if (patch.theme) applyTheme(patch.theme);
+      try {
+        const saved = await callHost<AppSettings>('settings.save', next as unknown as Record<string, unknown>);
+        setSettings(saved);
+      } catch (err) {
+        setSettings(cur);
+        applyTheme(cur.theme);
+        toast(err instanceof Error ? err.message : 'Enregistrement impossible', { kind: 'error' });
+      }
+    },
+    [toast]
+  );
+
+  const changeYear = useCallback(
+    async (y: number, m?: number) => {
+      const snap = await run(() => callHost<YearSnapshot>('budget.getYear', { year: y }), 'Changement d’année');
+      if (!snap) return;
+      setSnapshot(snap);
+      setMonth(m ?? pickSmartMonth(snap));
+      await saveSettings({ activeYear: y });
+    },
+    [run, saveSettings]
+  );
+
+  const navigate = useCallback((target: PageId, opts: NavigateOptions = {}) => {
+    if (opts.month) setMonth(opts.month);
+    setNavState(opts);
+    setPage(target);
+    document.querySelector('.main')?.scrollTo({ top: 0 });
+  }, []);
+
+  /* ───────────── Raccourcis ───────────── */
+
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!settingsRef.current?.onboarded) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        if (settings?.onboarded) setQuickAddOpen((v) => !v);
-      } else if (e.altKey && !e.ctrlKey && !e.shiftKey) {
+        setQuickAdd((v) => (v ? null : {}));
+        return;
+      }
+      if (anyModalOpen()) return;
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        const cur = settingsRef.current;
+        if (cur) saveSettings({ theme: cur.theme === 'dark' ? 'light' : 'dark' });
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && /^[1-6]$/.test(e.key)) {
+        e.preventDefault();
         const idx = Number(e.key) - 1;
-        if (idx >= 0 && idx < NAV.length) {
-          e.preventDefault();
-          setPage(NAV[idx].id);
-        }
+        navigate(idx < NAV.length ? NAV[idx].id : 'settings');
+        return;
+      }
+      if (isTyping() || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key === 'PageUp' || e.key === 'PageDown') {
+        e.preventDefault();
+        setMonth((m) => Math.min(12, Math.max(1, m + (e.key === 'PageDown' ? 1 : -1))));
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settings?.onboarded]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [navigate, saveSettings]);
 
-  async function saveSettings(next: AppSettings) {
-    try {
-      const saved = await callHost<AppSettings>('settings.save', next as unknown as Record<string, unknown>);
-      setSettings(saved);
-      document.documentElement.setAttribute('data-theme', saved.theme);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Impossible d’enregistrer les paramètres', 'error');
-    }
-  }
+  /* ───────────── Contexte ───────────── */
 
-  async function changeYear(year: number) {
-    if (!settings) return;
-    try {
-      const snap = await callHost<YearSnapshot>('budget.getYear', { year });
-      setSnapshot(snap);
-      setMonth(pickSmartMonth(snap));
-      await saveSettings({ ...settings, activeYear: year });
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Impossible de changer d’année', 'error');
-    }
-  }
+  const ctx = useMemo<AppCtx | null>(() => {
+    if (!boot || !settings || !snapshot) return null;
+    return {
+      boot,
+      settings,
+      snapshot,
+      currency: normalizeCurrency(settings.currency),
+      year: snapshot.year,
+      month,
+      setMonth,
+      changeYear,
+      setSnapshot,
+      saveSettings,
+      replaceAll: (s, snap) => {
+        setSettings(s);
+        setSnapshot(snap);
+        applyTheme(s.theme);
+        setMonth(pickSmartMonth(snap));
+      },
+      navigate,
+      navState,
+      clearNavState: () => setNavState({}),
+      toast,
+      confirm,
+      openQuickAdd: (prefill) => setQuickAdd(prefill ?? {}),
+      ollama,
+      refreshOllama,
+      updateInfo,
+      checkUpdates,
+      run,
+    };
+  }, [boot, settings, snapshot, month, changeYear, saveSettings, navigate, navState, toast, confirm, ollama, refreshOllama, updateInfo, checkUpdates, run]);
 
-  function stepMonth(delta: number) {
-    if (!snapshot) return;
-    let nextM = month + delta;
-    if (nextM < 1) {
-      nextM = 12;
-      changeYear(snapshot.year - 1);
-      setMonth(12);
-      return;
-    }
-    if (nextM > 12) {
-      nextM = 1;
-      changeYear(snapshot.year + 1);
-      setMonth(1);
-      return;
-    }
-    setMonth(nextM);
-  }
+  const overBudgetCount = useMemo(() => {
+    if (!snapshot) return 0;
+    return snapshot.rows.filter(
+      (r) => r.category.section !== 'income' && r.category.monthlyBudget > 0 && r.months[month - 1].total > r.category.monthlyBudget
+    ).length;
+  }, [snapshot, month]);
 
-  async function handleStartFresh(displayName: string) {
-    try {
-      const res = await callHost<{ settings: AppSettings; snapshot: YearSnapshot }>('onboarding.startFresh', {
-        displayName,
-      });
-      setSettings(res.settings);
-      setSnapshot(res.snapshot);
-      showToast('Budget initialisé ! Commence par saisir tes revenus ou tes charges fixes.', 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Erreur d’initialisation', 'error');
-    }
-  }
-
-  async function handleLoadDemo(displayName: string, year: number) {
-    try {
-      const res = await callHost<{ settings: AppSettings; snapshot: YearSnapshot }>('onboarding.loadDemo', {
-        displayName,
-        year,
-      });
-      setSettings(res.settings);
-      setSnapshot(res.snapshot);
-      setMonth(pickSmartMonth(res.snapshot));
-      showToast('Budget d’exemple chargé ! Explore toutes les vues librement.', 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Erreur chargement exemple', 'error');
-    }
-  }
-
-  async function handleImportExcel(filePath: string | null, year: number, replace = true) {
-    try {
-      const res = await callHost<{
-        cancelled: boolean;
-        summary?: ExcelImportSummary;
-        settings?: AppSettings;
-        snapshot?: YearSnapshot;
-      }>('excel.pickAndImport', { filePath, year, replace });
-
-      if (res.cancelled || !res.snapshot || !res.settings) return;
-      setSettings(res.settings);
-      setSnapshot(res.snapshot);
-      setMonth(pickSmartMonth(res.snapshot));
-      const s = res.summary!;
-      showToast(
-        `Importé : ${s.categoriesCreated} catégories, ${s.entriesImported} montants` +
-          (s.transferRulesCreated > 0 ? `, ${s.transferRulesCreated} règle(s)` : ''),
-        'success'
-      );
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Erreur import Excel', 'error');
-    }
-  }
-
-  const yearChoices = useMemo(() => {
-    if (!snapshot) return [];
-    return Array.from(
-      new Set([...snapshot.availableYears, snapshot.year - 1, snapshot.year, snapshot.year + 1])
-    ).sort((a, b) => a - b);
-  }, [snapshot]);
-
-  if (error) {
+  if (fatal) {
     return (
-      <div style={{ padding: 40, maxWidth: 520, margin: '60px auto' }} className="card">
-        <h2 style={{ marginTop: 0 }}>FinLocal</h2>
-        <p style={{ color: 'var(--text-2)' }}>{error}</p>
+      <div className="empty" style={{ height: '100%' }}>
+        <AlertCircle size={28} color="var(--neg)" />
+        <strong>FinLocal n’a pas pu démarrer</strong>
+        <span>{fatal}</span>
       </div>
     );
   }
 
-  if (!boot || !settings || !snapshot) {
+  if (!ctx) {
     return (
-      <div style={{ display: 'grid', placeItems: 'center', height: '100vh', color: 'var(--text-2)' }}>
-        Chargement de FinLocal…
+      <div className="empty" style={{ height: '100%' }}>
+        Chargement…
       </div>
     );
   }
 
-  const currentNav = NAV.find((n) => n.id === page) ?? NAV[0];
-  const mSummary = snapshot.months[month - 1];
-  const greeting =
-    page === 'dashboard' && settings.displayName.trim()
-      ? `Bonjour ${settings.displayName.trim()}`
-      : currentNav.label;
+  const showUpdate = Boolean(updateInfo?.updateAvailable && updateInfo.isInstalled && !updateDismissed);
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <img src="./finlocal-icon.png" alt="FinLocal" className="brand-logo" />
-          <div>
-            <div className="brand-name">FinLocal</div>
-            <div className="brand-sub">100 % local · v{boot.version}</div>
-          </div>
+    <AppContext.Provider value={ctx}>
+      <div className="shell">
+        <Sidebar page={page} alerts={overBudgetCount} />
+        <div className="main">
+          {page === 'dashboard' && <DashboardPage />}
+          {page === 'year' && <YearPage />}
+          {page === 'operations' && <OperationsPage />}
+          {page === 'rules' && <RulesPage />}
+          {page === 'analysis' && <AnalysisPage />}
+          {page === 'settings' && <SettingsPage />}
         </div>
-
-        <nav className="nav-list">
-          <div className="nav-section-label">Mon budget</div>
-          {NAV.filter((n) => n.group === 'main').map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                className={`nav-item ${page === item.id ? 'active' : ''}`}
-                onClick={() => navigateTo(item.id)}
-              >
-                <span className="nav-item-left">
-                  <Icon size={17} />
-                  <span>{item.label}</span>
-                </span>
-              </button>
-            );
-          })}
-
-          <div className="nav-section-label" style={{ marginTop: 10 }}>
-            Outils & réglages
-          </div>
-          {NAV.filter((n) => n.group === 'tools').map((item) => {
-            const Icon = item.icon;
-            const badge =
-              item.id === 'rules' && snapshot.transferRules.length + snapshot.installments.length > 0
-                ? snapshot.transferRules.length + snapshot.installments.length
-                : null;
-            return (
-              <button
-                key={item.id}
-                className={`nav-item ${page === item.id ? 'active' : ''}`}
-                onClick={() => navigateTo(item.id)}
-              >
-                <span className="nav-item-left">
-                  <Icon size={17} />
-                  <span>{item.label}</span>
-                </span>
-                {badge !== null && <span className="nav-badge num">{badge}</span>}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Live Month Balance Mini-Card */}
-        <div className="sidebar-summary">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-2)' }}>
-            <span>Épargne · {MONTHS_LONG[month - 1]}</span>
-            <span className={`num ${mSummary.savingsRatePct >= 0 ? '' : ''}`} style={{ fontWeight: 600 }}>
-              {mSummary.totalIncome > 0 ? `${mSummary.savingsRatePct.toFixed(0)} %` : '—'}
-            </span>
-          </div>
-          <div
-            className="num"
-            style={{
-              fontSize: 18,
-              fontWeight: 750,
-              letterSpacing: '-0.02em',
-              color: mSummary.netSavings >= 0 ? 'var(--green)' : 'var(--red)',
-            }}
-          >
-            {formatMoney(mSummary.netSavings, settings.currency, true)}
-          </div>
-          <div className="progress-track" style={{ height: 5 }}>
-            <div
-              className="progress-fill"
-              style={{
-                width: `${Math.max(0, Math.min(100, mSummary.savingsRatePct))}%`,
-                background: mSummary.netSavings >= 0 ? 'var(--green)' : 'var(--red)',
-              }}
-            />
-          </div>
-        </div>
-
-        <div className="sidebar-footer">
-          {updateInfo?.updateAvailable && (
-            <button className="btn btn-blue btn-sm" onClick={applyUpdate}>
-              <Download size={14} /> Mettre à jour v{updateInfo.newVersion}
-            </button>
-          )}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 2px' }}>
-            <button
-              className={`pill ${ollamaStatus?.available ? 'pill-green' : 'pill-neutral'}`}
-              style={{ border: 'none', cursor: 'pointer' }}
-              title="Configurer ou ouvrir l’assistant local"
-              onClick={() => navigateTo('assistant')}
-            >
-              <Bot size={12} /> {ollamaStatus?.available ? 'IA locale prête' : '100 % hors-IA'}
-            </button>
-            <button
-              className="btn btn-ghost icon-btn"
-              title="Basculer thème clair / sombre"
-              onClick={() => saveSettings({ ...settings, theme: settings.theme === 'light' ? 'dark' : 'light' })}
-            >
-              {settings.theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
-            </button>
-          </div>
-        </div>
-      </aside>
-
-      <div className="main-area">
-        <header className="topbar">
-          <div className="topbar-left">
-            <h1 className="page-title">{greeting}</h1>
-            <p className="page-subtitle">{currentNav.subtitle}</p>
-          </div>
-
-          <div className="topbar-right">
-            {page !== 'settings' && (
-              <div className="month-stepper" title="Changer de mois">
-                <button className="btn btn-ghost icon-btn" style={{ width: 28, height: 28 }} onClick={() => stepMonth(-1)} aria-label="Mois précédent">
-                  <ChevronLeft size={15} />
-                </button>
-                <span className="month-stepper-label">{MONTHS_LONG[month - 1]}</span>
-                <button className="btn btn-ghost icon-btn" style={{ width: 28, height: 28 }} onClick={() => stepMonth(1)} aria-label="Mois suivant">
-                  <ChevronRight size={15} />
-                </button>
-              </div>
-            )}
-
-            <select
-              className="select num"
-              value={snapshot.year}
-              onChange={(e) => changeYear(Number(e.target.value))}
-              aria-label="Année active"
-            >
-              {yearChoices.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-
-            <button
-              className="btn btn-primary"
-              onClick={() => setQuickAddOpen(true)}
-              title="Ajouter une dépense ou un revenu (Ctrl+K)"
-            >
-              <Plus size={15} />
-              <span>Ajouter</span>
-              <span className="kbd">Ctrl+K</span>
-            </button>
-          </div>
-        </header>
-
-        <main className="content-scroll">
-          {page === 'dashboard' && (
-            <DashboardView
-              snapshot={snapshot}
-              month={month}
-              currency={settings.currency}
-              ollamaStatus={ollamaStatus}
-              onSelectMonth={setMonth}
-              onSnapshotUpdated={setSnapshot}
-              onToast={showToast}
-              onNavigate={navigateTo}
-              onOpenQuickAdd={() => setQuickAddOpen(true)}
-              onImportExcel={() => handleImportExcel(null, snapshot.year, true)}
-              onLoadDemo={() => handleLoadDemo(settings.displayName, snapshot.year)}
-            />
-          )}
-          {page === 'sheet' && (
-            <AnnualSheetView
-              snapshot={snapshot}
-              currency={settings.currency}
-              activeMonth={month}
-              onSelectMonth={setMonth}
-              onSnapshotUpdated={setSnapshot}
-              onToast={showToast}
-              onNavigate={navigateTo}
-            />
-          )}
-          {page === 'transactions' && (
-            <TransactionsView
-              snapshot={snapshot}
-              currency={settings.currency}
-              activeMonth={month}
-              initialCategoryId={txInitialCategory}
-              onSnapshotUpdated={setSnapshot}
-              onToast={showToast}
-            />
-          )}
-          {page === 'rules' && (
-            <RulesAndPlansView
-              snapshot={snapshot}
-              currency={settings.currency}
-              activeMonth={month}
-              onSnapshotUpdated={setSnapshot}
-              onToast={showToast}
-            />
-          )}
-          {page === 'assistant' && (
-            <AssistantView
-              snapshot={snapshot}
-              month={month}
-              currency={settings.currency}
-              ollamaStatus={ollamaStatus}
-              onRefreshOllama={refreshOllama}
-              onNavigate={navigateTo}
-            />
-          )}
-          {page === 'settings' && (
-            <SettingsView
-              version={boot.version}
-              dbPath={boot.dbPath}
-              settings={settings}
-              ollamaStatus={ollamaStatus}
-              updateInfo={updateInfo}
-              updateProgress={updateProgress}
-              onSaveSettings={saveSettings}
-              onImportExcel={handleImportExcel}
-              onLoadDemo={() => handleLoadDemo(settings.displayName, snapshot.year)}
-              onRefreshOllama={refreshOllama}
-              onCheckUpdates={() => checkUpdates(false)}
-              onApplyUpdate={applyUpdate}
-              onToast={showToast}
-              onSnapshotUpdated={setSnapshot}
-              onSettingsReplaced={(nextSettings, nextSnap) => {
-                setSettings(nextSettings);
-                setSnapshot(nextSnap);
-                document.documentElement.setAttribute('data-theme', nextSettings.theme);
-                setMonth(pickSmartMonth(nextSnap));
-              }}
-            />
-          )}
-        </main>
       </div>
 
-      {quickAddOpen && (
-        <QuickAddModal
-          snapshot={snapshot}
-          activeMonth={month}
-          currency={settings.currency}
-          ollamaStatus={ollamaStatus}
-          onClose={() => setQuickAddOpen(false)}
-          onSnapshotUpdated={setSnapshot}
-          onToast={showToast}
-        />
+      {quickAdd && <QuickAddModal prefill={quickAdd} onClose={() => setQuickAdd(null)} />}
+
+      {!settings!.onboarded && <OnboardingModal />}
+
+      {confirmState && (
+        <Modal
+          title={confirmState.title}
+          onClose={() => {
+            confirmState.resolve(false);
+            setConfirmState(null);
+          }}
+          footer={
+            <>
+              <div className="grow" />
+              <button
+                className="btn btn-ghost"
+                onClick={() => {
+                  confirmState.resolve(false);
+                  setConfirmState(null);
+                }}
+              >
+                Annuler
+              </button>
+              <button
+                className={`btn ${confirmState.danger ? 'btn-dark' : 'btn-primary'}`}
+                style={confirmState.danger ? { background: 'var(--neg)', color: '#fff' } : undefined}
+                autoFocus
+                onClick={() => {
+                  confirmState.resolve(true);
+                  setConfirmState(null);
+                }}
+              >
+                {confirmState.confirmLabel}
+              </button>
+            </>
+          }
+        >
+          <p className="muted" style={{ lineHeight: 1.55 }}>
+            {confirmState.message}
+          </p>
+        </Modal>
       )}
 
-      {!settings.onboarded && (
-        <OnboardingModal
-          desktopBudgetPath={boot.desktopBudgetPath}
-          defaultYear={settings.activeYear}
-          onImportExcel={(p, y) => handleImportExcel(p, y, true)}
-          onStartFresh={handleStartFresh}
-          onLoadDemo={handleLoadDemo}
-        />
-      )}
+      {showUpdate && updateInfo && <UpdateModal info={updateInfo} onSkip={() => setUpdateDismissed(true)} />}
 
-      {toast && (
-        <div className={`toast ${toast.kind === 'error' ? 'toast-error' : 'toast-success'}`}>
-          {toast.kind === 'error' ? (
-            <AlertCircle size={16} />
-          ) : toast.kind === 'info' ? (
-            <Info size={16} />
-          ) : (
-            <CheckCircle2 size={16} />
-          )}
-          <span>{toast.msg}</span>
-        </div>
-      )}
-    </div>
+      <div className="toasts" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.kind === 'error' ? 'error' : ''}`} role={t.kind === 'error' ? 'alert' : 'status'}>
+            {t.kind === 'error' ? <AlertCircle size={17} /> : t.kind === 'info' ? <Info size={17} /> : <CheckCircle2 size={17} />}
+            <span className="grow">{t.msg}</span>
+            {t.action && (
+              <button
+                onClick={() => {
+                  t.action!.run();
+                  dismissToast(t.id);
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
+            <button aria-label="Fermer la notification" style={{ width: 32, padding: 0, background: 'transparent' }} onClick={() => dismissToast(t.id)}>
+              <X size={15} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </AppContext.Provider>
   );
 }

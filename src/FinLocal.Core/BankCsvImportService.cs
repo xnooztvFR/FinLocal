@@ -187,6 +187,8 @@ public static class BankCsvImportService
             .Replace("\u202F", "")
             .Replace("\u2212", "-")
             .Replace(" ", "");
+        // Retire tout symbole ou code de devise (€, $, £, EUR, CAD, CHF…)
+        clean = new string(clean.Where(c => char.IsDigit(c) || c is ',' or '.' or '-' or '+').ToArray());
         if (string.IsNullOrWhiteSpace(clean)) { val = 0; return false; }
         // Handle European format 1.234,56 or 1234,56
         if (clean.Contains(',') && clean.Contains('.'))
