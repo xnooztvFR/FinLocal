@@ -24,19 +24,23 @@ public static class BankCsvImportService
 
     public static List<CsvPreviewRow> ParseCsvText(string csvText, List<CategoryRecord> categories, HashSet<string> existingHashes)
     {
-        var lines = csvText.Replace("\r\n", "\n").Replace("\r", "\n")
+        var cleaned = (csvText ?? "").TrimStart('\uFEFF');
+        var lines = cleaned.Replace("\r\n", "\n").Replace("\r", "\n")
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (lines.Length < 2) return [];
 
-        // Detect delimiter (French banks mostly use ';' or ',')
+        // Detect delimiter (French banks mostly use ';', ',' or '\t')
         var headerIdx = FindHeaderLine(lines);
         if (headerIdx < 0 || headerIdx >= lines.Length - 1) return [];
 
         var headerLine = lines[headerIdx];
-        var sep = headerLine.Count(c => c == ';') >= headerLine.Count(c => c == ',') ? ';' : ',';
+        var semiCount = headerLine.Count(c => c == ';');
+        var commaCount = headerLine.Count(c => c == ',');
+        var tabCount = headerLine.Count(c => c == '\t');
+        var sep = tabCount > semiCount && tabCount > commaCount ? '\t' : (semiCount >= commaCount ? ';' : ',');
         var headers = SplitCsvLine(headerLine, sep).Select(BudgetExcelService.Normalize).ToArray();
 
-        var dateCol = FindCol(headers, "date", "date operation", "date comptable", "date valeur");
+        var dateCol = FindCol(headers, "date operation", "date comptable", "date", "date valeur");
         var labelCol = FindCol(headers, "libelle", "label", "description", "intitule", "operation", "tiers");
         var amountCol = FindCol(headers, "montant", "amount", "valeur", "somme");
         var debitCol = FindCol(headers, "debit", "depense", "sortie");
@@ -118,10 +122,17 @@ public static class BankCsvImportService
         foreach (var n in names)
         {
             for (var i = 0; i < headers.Length; i++)
-            {
-                if (headers[i] == n || headers[i].Contains(n))
-                    return i;
-            }
+                if (headers[i] == n) return i;
+        }
+        foreach (var n in names)
+        {
+            for (var i = 0; i < headers.Length; i++)
+                if (headers[i].StartsWith(n, StringComparison.Ordinal)) return i;
+        }
+        foreach (var n in names)
+        {
+            for (var i = 0; i < headers.Length; i++)
+                if (headers[i].Contains(n, StringComparison.Ordinal)) return i;
         }
         return -1;
     }
@@ -170,7 +181,12 @@ public static class BankCsvImportService
 
     private static bool TryParseAmount(string raw, out decimal val)
     {
-        var clean = raw.Trim().Trim('"').Replace("€", "").Replace("\u00A0", "").Replace(" ", "");
+        var clean = raw.Trim().Trim('"')
+            .Replace("€", "")
+            .Replace("\u00A0", "")
+            .Replace("\u202F", "")
+            .Replace("\u2212", "-")
+            .Replace(" ", "");
         if (string.IsNullOrWhiteSpace(clean)) { val = 0; return false; }
         // Handle European format 1.234,56 or 1234,56
         if (clean.Contains(',') && clean.Contains('.'))

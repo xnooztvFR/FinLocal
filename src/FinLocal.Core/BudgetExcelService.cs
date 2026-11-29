@@ -75,6 +75,7 @@ public static partial class BudgetExcelService
         var existingCats = db.GetCategories(includeArchived: true);
         var rowToCategory = new Dictionary<int, CategoryRecord>();
         var pendingTransferRows = new List<(int Row, string Name)>();
+        var pendingCells = new List<(long CategoryId, int Year, int Month, decimal Total, string Source, string? Note)>();
 
         CategorySection? currentSection = null;
         var currentGroup = "";
@@ -181,14 +182,14 @@ public static partial class BudgetExcelService
 
             rowToCategory[r] = cat;
 
-            // Import monthly values
+            // Import monthly values (collected and committed in a single batch below)
             var nonZeroValues = new List<decimal>();
             foreach (var (month, col) in monthCols)
             {
                 var cell = ws.Cell(r, col);
                 if (TryGetCellDecimal(cell, out var amount) && amount != 0)
                 {
-                    db.SetMonthlyCellTotal(cat.Id, year, month, Math.Round(amount, 2), "ExcelImport", "Importé depuis Excel");
+                    pendingCells.Add((cat.Id, year, month, Math.Round(amount, 2), "ExcelImport", "Importé depuis Excel"));
                     nonZeroValues.Add(Math.Round(amount, 2));
                     entriesImported++;
                 }
@@ -201,6 +202,9 @@ public static partial class BudgetExcelService
                 db.UpsertCategory(cat with { DefaultMonthlyAmount = latest });
             }
         }
+
+        if (pendingCells.Count > 0)
+            db.SetMonthlyCellTotalsBatch(pendingCells);
 
         // Convert custom transfer formula rows into configurable TransferRules
         foreach (var (row, rawName) in pendingTransferRows)
@@ -276,11 +280,12 @@ public static partial class BudgetExcelService
         return items.Select(kv => new TransferRuleItem(kv.Key, kv.Value)).ToList();
     }
 
-    public static void ExportBudgetExcel(FinLocalDatabase db, int year, string outputPath)
+    public static void ExportBudgetExcel(FinLocalDatabase db, int year, string outputPath, string currency = "€")
     {
         var snap = db.GetYearSnapshot(year);
         var txs = db.GetTransactions(year);
         var catNames = snap.Categories.ToDictionary(c => c.Id, c => c.Name);
+        var moneyFmt = $"#,##0.00 \"{currency.Replace("\"", "")}\"";
 
         using var wb = new XLWorkbook();
 
@@ -333,10 +338,10 @@ public static partial class BudgetExcelService
                 {
                     if (r.Months[m].Total != 0)
                         ws.Cell(row, m + 2).Value = (double)r.Months[m].Total;
-                    ws.Cell(row, m + 2).Style.NumberFormat.Format = "#,##0.00 \"€\"";
+                    ws.Cell(row, m + 2).Style.NumberFormat.Format = moneyFmt;
                 }
                 ws.Cell(row, 14).FormulaA1 = $"SUM(B{row}:M{row})";
-                ws.Cell(row, 14).Style.NumberFormat.Format = "#,##0.00 \"€\"";
+                ws.Cell(row, 14).Style.NumberFormat.Format = moneyFmt;
                 ws.Cell(row, 14).Style.Font.Bold = true;
                 row++;
             }
@@ -351,7 +356,7 @@ public static partial class BudgetExcelService
             {
                 var colLetter = XLHelper.GetColumnLetterFromNumber(c);
                 ws.Cell(row, c).FormulaA1 = fromRow <= toRow ? $"SUM({colLetter}{fromRow}:{colLetter}{toRow})" : "0";
-                ws.Cell(row, c).Style.NumberFormat.Format = "#,##0.00 \"€\"";
+                ws.Cell(row, c).Style.NumberFormat.Format = moneyFmt;
             }
             var rng = ws.Range(row, 1, row, 14);
             rng.Style.Fill.BackgroundColor = XLColor.FromHtml(fillHex);
@@ -380,7 +385,7 @@ public static partial class BudgetExcelService
         {
             var col = XLHelper.GetColumnLetterFromNumber(c);
             ws.Cell(row, c).FormulaA1 = $"{col}{incTotalRow}-{col}{fixTotalRow}";
-            ws.Cell(row, c).Style.NumberFormat.Format = "#,##0.00 \"€\"";
+            ws.Cell(row, c).Style.NumberFormat.Format = moneyFmt;
         }
         ws.Range(row, 1, row, 14).Style.Fill.BackgroundColor = XLColor.FromHtml("#F1F5F9");
         ws.Range(row, 1, row, 14).Style.Font.Bold = true;
@@ -411,10 +416,10 @@ public static partial class BudgetExcelService
                 {
                     ws.Cell(row, c).Value = 0;
                 }
-                ws.Cell(row, c).Style.NumberFormat.Format = "#,##0.00 \"€\"";
+                ws.Cell(row, c).Style.NumberFormat.Format = moneyFmt;
             }
             ws.Cell(row, 14).FormulaA1 = $"SUM(B{row}:M{row})";
-            ws.Cell(row, 14).Style.NumberFormat.Format = "#,##0.00 \"€\"";
+            ws.Cell(row, 14).Style.NumberFormat.Format = moneyFmt;
             ws.Range(row, 1, row, 14).Style.Fill.BackgroundColor = XLColor.FromHtml("#EEF2FF");
             ws.Range(row, 1, row, 14).Style.Font.FontColor = XLColor.FromHtml("#3730A3");
             ws.Range(row, 1, row, 14).Style.Font.Bold = true;
@@ -435,7 +440,7 @@ public static partial class BudgetExcelService
         {
             var col = XLHelper.GetColumnLetterFromNumber(c);
             ws.Cell(row, c).FormulaA1 = $"{col}{remVarRow}-{col}{varTotalRow}";
-            ws.Cell(row, c).Style.NumberFormat.Format = "#,##0.00 \"€\"";
+            ws.Cell(row, c).Style.NumberFormat.Format = moneyFmt;
         }
         ws.Range(row, 1, row, 14).Style.Fill.BackgroundColor = XLColor.FromHtml("#10B981");
         ws.Range(row, 1, row, 14).Style.Font.FontColor = XLColor.White;
@@ -465,7 +470,7 @@ public static partial class BudgetExcelService
             txSheet.Cell(trRow, 2).Value = catNames.GetValueOrDefault(t.CategoryId, "?");
             txSheet.Cell(trRow, 3).Value = t.Label;
             txSheet.Cell(trRow, 4).Value = (double)t.Amount;
-            txSheet.Cell(trRow, 4).Style.NumberFormat.Format = "#,##0.00 \"€\"";
+            txSheet.Cell(trRow, 4).Style.NumberFormat.Format = moneyFmt;
             txSheet.Cell(trRow, 5).Value = t.Source;
             trRow++;
         }
@@ -506,7 +511,7 @@ public static partial class BudgetExcelService
     public static string Normalize(string input)
     {
         if (string.IsNullOrWhiteSpace(input)) return "";
-        var formD = input.Trim().ToLowerInvariant().Normalize(NormalizationForm.FormD);
+        var formD = input.Trim('\uFEFF', ' ', '\t', '\r', '\n').ToLowerInvariant().Normalize(NormalizationForm.FormD);
         var sb = new StringBuilder(formD.Length);
         foreach (var ch in formD)
         {

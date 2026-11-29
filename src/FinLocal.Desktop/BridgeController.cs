@@ -45,6 +45,7 @@ public sealed class BridgeController
             "budget.getYear" => _db.GetYearSnapshot(GetInt(p, "year", DateTime.Today.Year)),
             "budget.setCell" => SetCell(p),
             "budget.copyPrevMonth" => CopyPrevMonth(p),
+            "budget.copyMonth" => CopyMonth(p),
             "categories.upsert" => UpsertCategory(p),
             "categories.delete" => DeleteCategory(p),
             "transactions.list" => ListTransactions(p),
@@ -56,6 +57,8 @@ public sealed class BridgeController
             "installments.create" => CreateInstallment(p),
             "installments.delete" => DeleteInstallment(p),
             "onboarding.startFresh" => StartFresh(p),
+            "onboarding.loadDemo" => LoadDemo(p),
+            "data.resetAll" => ResetAllData(p),
             "excel.pickAndImport" => await PickAndImportExcelAsync(p),
             "excel.export" => await ExportExcelAsync(p),
             "csv.pickAndPreview" => await PickAndPreviewCsvAsync(),
@@ -67,6 +70,7 @@ public sealed class BridgeController
             "updates.check" => await _updates.CheckForUpdatesAsync(),
             "updates.apply" => await _updates.DownloadAndApplyAsync(pct => _emitEvent("update.progress", new { percent = pct })),
             "backup.exportDb" => await ExportDbBackupAsync(),
+            "backup.restoreDb" => await RestoreDbBackupAsync(),
             "backup.openDataFolder" => OpenDataFolder(),
             _ => throw new InvalidOperationException($"Méthode inconnue : {method}")
         };
@@ -120,6 +124,17 @@ public sealed class BridgeController
         var prevDate = new DateOnly(year, month, 1).AddMonths(-1);
         var copied = _db.CopyFixedAndIncomeToMonth(prevDate.Year, prevDate.Month, year, month, overwrite);
         return new { copied, snapshot = _db.GetYearSnapshot(year) };
+    }
+
+    private object CopyMonth(JsonElement p)
+    {
+        var fromYear = GetInt(p, "fromYear", DateTime.Today.Year);
+        var fromMonth = Math.Clamp(GetInt(p, "fromMonth", 1), 1, 12);
+        var toYear = GetInt(p, "toYear", fromYear);
+        var toMonth = Math.Clamp(GetInt(p, "toMonth", 1), 1, 12);
+        var overwrite = p.TryGetProperty("overwrite", out var o) && o.GetBoolean();
+        var copied = _db.CopyFixedAndIncomeToMonth(fromYear, fromMonth, toYear, toMonth, overwrite);
+        return new { copied, snapshot = _db.GetYearSnapshot(toYear) };
     }
 
     private object UpsertCategory(JsonElement p)
@@ -216,6 +231,24 @@ public sealed class BridgeController
         return new { settings, snapshot = _db.GetYearSnapshot(settings.ActiveYear) };
     }
 
+    private object LoadDemo(JsonElement p)
+    {
+        var year = GetInt(p, "year", DateTime.Today.Year);
+        var displayName = p.TryGetProperty("displayName", out var d) ? d.GetString() ?? "" : _db.GetSettings().DisplayName;
+        _db.SeedDemoData(year);
+        var settings = _db.GetSettings() with { Onboarded = true, ActiveYear = year, DisplayName = displayName };
+        _db.SaveSettings(settings);
+        return new { settings, snapshot = _db.GetYearSnapshot(year) };
+    }
+
+    private object ResetAllData(JsonElement p)
+    {
+        var year = GetInt(p, "year", DateTime.Today.Year);
+        _db.ClearAllBudgetData();
+        _db.SeedDefaultTemplateIfEmpty();
+        return _db.GetYearSnapshot(year);
+    }
+
     private async Task<object> PickAndImportExcelAsync(JsonElement p)
     {
         var year = GetInt(p, "year", DateTime.Today.Year);
@@ -270,7 +303,8 @@ public sealed class BridgeController
         if (string.IsNullOrWhiteSpace(path))
             return new { cancelled = true };
 
-        await Task.Run(() => BudgetExcelService.ExportBudgetExcel(_db, year, path));
+        var currency = _db.GetSettings().Currency;
+        await Task.Run(() => BudgetExcelService.ExportBudgetExcel(_db, year, path, currency));
         return new { cancelled = false, path };
     }
 
@@ -300,15 +334,9 @@ public sealed class BridgeController
     {
         var year = GetInt(p, "year", DateTime.Today.Year);
         var rows = p.GetProperty("rows").Deserialize<List<CsvCommitItem>>(JsonOpts) ?? [];
-        var existing = _db.GetExistingExternalHashes();
-        var added = 0;
-
-        foreach (var r in rows)
-        {
-            if (r.CategoryId <= 0 || r.Amount <= 0) continue;
-            if (!string.IsNullOrWhiteSpace(r.ExternalHash) && existing.Contains(r.ExternalHash)) continue;
-
-            _db.AddTransaction(new TransactionRecord(
+        var toInsert = rows
+            .Where(r => r.CategoryId > 0 && r.Amount > 0)
+            .Select(r => new TransactionRecord(
                 Id: 0,
                 Date: r.Date,
                 Year: 0,
@@ -321,11 +349,7 @@ public sealed class BridgeController
                 InstallmentPlanId: null,
                 ExternalHash: r.ExternalHash));
 
-            if (!string.IsNullOrWhiteSpace(r.ExternalHash))
-                existing.Add(r.ExternalHash);
-            added++;
-        }
-
+        var added = _db.AddTransactionsBatch(toInsert);
         return new { added, snapshot = _db.GetYearSnapshot(year) };
     }
 
@@ -390,8 +414,34 @@ public sealed class BridgeController
         });
 
         if (string.IsNullOrWhiteSpace(path)) return new { cancelled = true };
-        File.Copy(_db.DbPath, path, overwrite: true);
+        await Task.Run(() => _db.BackupToFile(path));
         return new { cancelled = false, path };
+    }
+
+    private async Task<object> RestoreDbBackupAsync()
+    {
+        var path = await _owner.Dispatcher.InvokeAsync(() =>
+        {
+            var dlg = new OpenFileDialog
+            {
+                Title = "Restaurer une sauvegarde FinLocal (.db)",
+                Filter = "Base SQLite (*.db)|*.db|Tous les fichiers (*.*)|*.*",
+                InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Desktop)
+            };
+            return dlg.ShowDialog(_owner) == true ? dlg.FileName : null;
+        });
+
+        if (string.IsNullOrWhiteSpace(path)) return new { cancelled = true };
+        await Task.Run(() => _db.RestoreFromFile(path));
+        var settings = _db.GetSettings();
+        _onThemeChanged(settings.Theme);
+        return new
+        {
+            cancelled = false,
+            path,
+            settings,
+            snapshot = _db.GetYearSnapshot(settings.ActiveYear)
+        };
     }
 
     private object OpenDataFolder()

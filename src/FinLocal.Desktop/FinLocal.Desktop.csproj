@@ -9,11 +9,16 @@
     <StartupObject>FinLocal.Desktop.Program</StartupObject>
     <AssemblyName>FinLocal</AssemblyName>
     <RootNamespace>FinLocal.Desktop</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Product>FinLocal</Product>
     <Company>FinLocal</Company>
     <Description>Gestionnaire de finances personnelles 100% local</Description>
+    <ApplicationIcon>Assets\finlocal.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\finlocal.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\FinLocal.Core\FinLocal.Core.csproj" />

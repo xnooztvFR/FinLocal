@@ -1,14 +1,21 @@
 import { useState } from 'react';
-import { FileSpreadsheet, Sparkles, ArrowRight, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Eye, FileSpreadsheet, Lock, ShieldCheck, Sparkles } from 'lucide-react';
 
 interface Props {
   desktopBudgetPath: string | null;
   defaultYear: number;
   onImportExcel: (filePath: string | null, year: number) => Promise<void>;
   onStartFresh: (displayName: string) => Promise<void>;
+  onLoadDemo: (displayName: string, year: number) => Promise<void>;
 }
 
-export function OnboardingModal({ desktopBudgetPath, defaultYear, onImportExcel, onStartFresh }: Props) {
+export function OnboardingModal({
+  desktopBudgetPath,
+  defaultYear,
+  onImportExcel,
+  onStartFresh,
+  onLoadDemo,
+}: Props) {
   const [year, setYear] = useState(defaultYear);
   const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -24,20 +31,38 @@ export function OnboardingModal({ desktopBudgetPath, defaultYear, onImportExcel,
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-card" style={{ maxWidth: 620 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
-          <div className="brand-mark" style={{ width: 42, height: 42, fontSize: 19 }}>F</div>
+      <div className="modal-card" style={{ maxWidth: 680 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 14 }}>
+          <img src="./finlocal-icon.png" alt="FinLocal" className="brand-logo" style={{ width: 48, height: 48 }} />
           <div>
             <h2 style={{ margin: 0, fontSize: 22, letterSpacing: '-0.025em' }}>Bienvenue sur FinLocal</h2>
             <p style={{ margin: '2px 0 0', color: 'var(--text-2)', fontSize: 13.5 }}>
-              Tes finances personnelles, 100 % en local sur ton PC — aucun compte, aucun cloud.
+              Pilotez votre budget en toute simplicité — 100 % local, privé et sans abonnement.
             </p>
           </div>
         </div>
 
-        <div className="pill pill-green" style={{ marginBottom: 18 }}>
-          <ShieldCheck size={14} /> Base SQLite locale privée · Auto-update GitHub inclus
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 18 }}>
+          <span className="pill pill-green">
+            <ShieldCheck size={13} /> 100 % sur votre PC
+          </span>
+          <span className="pill pill-blue">
+            <Lock size={13} /> Aucun compte ni cloud
+          </span>
+          <span className="pill pill-neutral">
+            <FileSpreadsheet size={13} /> Compatible Excel & CSV bancaire
+          </span>
         </div>
+
+        <label className="field" style={{ marginBottom: 16 }}>
+          <span className="field-label">Votre prénom (optionnel — affiché uniquement en local)</span>
+          <input
+            className="input"
+            placeholder="Ex. Camille"
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+          />
+        </label>
 
         {desktopBudgetPath && (
           <div
@@ -53,10 +78,10 @@ export function OnboardingModal({ desktopBudgetPath, defaultYear, onImportExcel,
               <div style={{ flex: 1, minWidth: 220 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 700, marginBottom: 3 }}>
                   <FileSpreadsheet size={16} color="var(--blue)" />
-                  Budget.xlsx détecté sur ton bureau
+                  Budget.xlsx détecté sur votre bureau
                 </div>
                 <div style={{ fontSize: 12.5, color: 'var(--text-2)' }}>
-                  Importe tes catégories, montants mensuels et formules de virement en 1 clic (le fichier Excel d’origine n’est pas modifié).
+                  Importez vos catégories, montants et formules de partage en 1 clic (le fichier Excel d’origine n’est jamais modifié).
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -81,21 +106,15 @@ export function OnboardingModal({ desktopBudgetPath, defaultYear, onImportExcel,
           </div>
         )}
 
-        <div className="grid-equal" style={{ marginBottom: 14 }}>
+        <div className="grid-3">
           <div className="card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 7 }}>
-              <Sparkles size={16} color="var(--green)" />
-              Démarrer proprement
+            <div className="icon-badge icon-badge-green">
+              <Sparkles size={17} />
             </div>
+            <div style={{ fontWeight: 700 }}>Démarrer à zéro</div>
             <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-2)', flex: 1 }}>
-              Crée un budget prêt à l’emploi (Revenus, Fixes, Variables) entièrement personnalisable.
+              Crée un budget propre avec des catégories prêtes à l’emploi (Revenus, Fixes, Variables).
             </p>
-            <input
-              className="input"
-              placeholder="Ton prénom (optionnel)"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-            />
             <button
               className="btn btn-primary"
               disabled={busy}
@@ -106,18 +125,35 @@ export function OnboardingModal({ desktopBudgetPath, defaultYear, onImportExcel,
           </div>
 
           <div className="card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 7 }}>
-              <FileSpreadsheet size={16} color="var(--indigo)" />
-              Importer un fichier Excel
+            <div className="icon-badge icon-badge-blue">
+              <Eye size={17} />
             </div>
+            <div style={{ fontWeight: 700 }}>Explorer un exemple</div>
             <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-2)', flex: 1 }}>
-              Choisis un autre classeur <code>.xlsx</code> sur ton ordinateur pour l’importer dans l’année {year}.
+              Charge un budget fictif complet pour découvrir immédiatement les graphiques, le tableau et les règles.
             </p>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              className="btn"
+              disabled={busy}
+              onClick={() => run(() => onLoadDemo(displayName, year))}
+            >
+              Voir l’exemple
+            </button>
+          </div>
+
+          <div className="card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="icon-badge icon-badge-indigo">
+              <FileSpreadsheet size={17} />
+            </div>
+            <div style={{ fontWeight: 700 }}>Importer un Excel</div>
+            <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-2)', flex: 1 }}>
+              Importez un classeur <code>.xlsx</code> existant sur l’année {year}.
+            </p>
+            <div style={{ display: 'flex', gap: 6 }}>
               <input
                 type="number"
                 className="input num"
-                style={{ width: 88 }}
+                style={{ width: 76, padding: '0 8px' }}
                 value={year}
                 onChange={(e) => setYear(Number(e.target.value) || defaultYear)}
                 min={2020}
@@ -129,7 +165,7 @@ export function OnboardingModal({ desktopBudgetPath, defaultYear, onImportExcel,
                 disabled={busy}
                 onClick={() => run(() => onImportExcel(null, year))}
               >
-                Parcourir…
+                Choisir…
               </button>
             </div>
           </div>

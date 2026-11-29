@@ -27,6 +27,7 @@ if (-not (Get-Command vpk -ErrorAction SilentlyContinue)) {
     dotnet tool install -g vpk
 }
 $outDir = Join-Path $root "Releases"
-vpk pack --packId FinLocal --packTitle FinLocal --packVersion $ver --packDir $pubDir --mainExe FinLocal.exe --outputDir $outDir
+$iconPath = Join-Path $root "src\FinLocal.Desktop\Assets\finlocal.ico"
+vpk pack --packId FinLocal --packTitle FinLocal --packVersion $ver --packDir $pubDir --mainExe FinLocal.exe --icon $iconPath --outputDir $outDir
 
 Write-Host "Terminé ! Installeur généré dans : $outDir\FinLocal-win-Setup.exe" -ForegroundColor Green

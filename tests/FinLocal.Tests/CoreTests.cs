@@ -104,6 +104,76 @@ public sealed class CoreTests : IDisposable
         var r2 = NaturalLanguageParser.ParseOffline("+2100 salaire", cats, today);
         Assert.Equal(2100m, r2.Amount);
         Assert.Contains("Salaire", r2.CategoryName);
+
+        // Date appearing BEFORE amount must not hijack the amount
+        var r3 = NaturalLanguageParser.ParseOffline("14/11 42,50 courses Carrefour", cats, today);
+        Assert.Equal(42.50m, r3.Amount);
+        Assert.Equal("2026-11-14", r3.Date);
+        Assert.Contains("Courses", r3.CategoryName);
+
+        // Quantity appearing before currency amount must pick the currency amount
+        var r4 = NaturalLanguageParser.ParseOffline("2 pizzas 28€ resto", cats, today);
+        Assert.Equal(28m, r4.Amount);
+        Assert.Contains("Restaurants", r4.CategoryName);
+    }
+
+    [Fact]
+    public void BankCsvImport_HandlesUtf8BomAndNarrowSpaces()
+    {
+        var db = CreateDb();
+        db.SeedDefaultTemplateIfEmpty();
+        var cats = db.GetCategories();
+
+        var csv = "\uFEFFDate opération;Date valeur;Libellé;Montant\n" +
+                  "05/11/2026;06/11/2026;CB LECLERC;−1\u202F234,50 €\n";
+
+        var rows = BankCsvImportService.ParseCsvText(csv, cats, []);
+        Assert.Single(rows);
+        Assert.Equal("2026-11-05", rows[0].Date);
+        Assert.Equal(1234.50m, rows[0].Amount);
+        Assert.False(rows[0].IsIncome);
+    }
+
+    [Fact]
+    public void BackupAndRestore_PreservesWalDataAtomically()
+    {
+        var db = CreateDb("primary.db");
+        db.SeedDemoData(2026);
+        var before = db.GetYearSnapshot(2026);
+        Assert.True(before.Annual.TotalIncome > 0);
+        Assert.NotEmpty(before.TransferRules);
+        Assert.NotEmpty(before.Installments);
+
+        var backupPath = Path.Combine(_tempDir, "backup.db");
+        db.BackupToFile(backupPath);
+        Assert.True(File.Exists(backupPath));
+
+        db.ClearAllBudgetData();
+        Assert.Empty(db.GetCategories());
+
+        db.RestoreFromFile(backupPath);
+        var after = db.GetYearSnapshot(2026);
+        Assert.Equal(before.Annual.TotalIncome, after.Annual.TotalIncome);
+        Assert.Equal(before.Annual.NetSavings, after.Annual.NetSavings);
+    }
+
+    [Fact]
+    public void AddTransactionsBatch_DeduplicatesExternalHash()
+    {
+        var db = CreateDb("batch.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var food = db.GetCategories().First(c => c.Name.Contains("Courses"));
+
+        var items = new TransactionRecord[]
+        {
+            new(0, "2026-05-01", 2026, 5, food.Id, 45m, "Marché", false, "CsvImport", null, "hash-a"),
+            new(0, "2026-05-02", 2026, 5, food.Id, 30m, "Boulangerie", false, "CsvImport", null, "hash-b"),
+            new(0, "2026-05-01", 2026, 5, food.Id, 45m, "Marché doublon", false, "CsvImport", null, "hash-a"),
+        };
+
+        var inserted = db.AddTransactionsBatch(items);
+        Assert.Equal(2, inserted);
+        Assert.Equal(2, db.GetTransactions(2026, 5, food.Id).Count);
     }
 
     [Fact]

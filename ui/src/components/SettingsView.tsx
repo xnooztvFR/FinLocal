@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Bot,
   Database,
@@ -7,10 +7,16 @@ import {
   FolderOpen,
   Moon,
   RefreshCw,
+  Sparkles,
   Sun,
+  Trash2,
+  Upload,
+  User,
 } from 'lucide-react';
 import { callHost } from '../api';
+import type { ToastKind } from '../App';
 import type { AppSettings, OllamaStatus, UpdateCheckResult, YearSnapshot } from '../types';
+import { ConfirmModal } from './ConfirmModal';
 
 interface Props {
   version: string;
@@ -20,13 +26,22 @@ interface Props {
   updateInfo: UpdateCheckResult | null;
   updateProgress: number | null;
   onSaveSettings: (s: AppSettings) => Promise<void>;
-  onImportExcel: (filePath: string | null, year: number) => Promise<void>;
+  onImportExcel: (filePath: string | null, year: number, replace?: boolean) => Promise<void>;
+  onLoadDemo: () => Promise<void>;
   onRefreshOllama: () => Promise<void>;
   onCheckUpdates: () => Promise<void>;
   onApplyUpdate: () => Promise<void>;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, kind?: ToastKind) => void;
   onSnapshotUpdated: (snap: YearSnapshot) => void;
+  onSettingsReplaced: (settings: AppSettings, snap: YearSnapshot) => void;
 }
+
+const CURRENCIES = [
+  { value: '€', label: 'Euro (€)' },
+  { value: '$', label: 'Dollar ($)' },
+  { value: 'CHF', label: 'Franc suisse (CHF)' },
+  { value: '£', label: 'Livre sterling (£)' },
+];
 
 export function SettingsView({
   version,
@@ -37,34 +52,130 @@ export function SettingsView({
   updateProgress,
   onSaveSettings,
   onImportExcel,
+  onLoadDemo,
   onRefreshOllama,
   onCheckUpdates,
   onApplyUpdate,
   onToast,
+  onSnapshotUpdated,
+  onSettingsReplaced,
 }: Props) {
+  const [displayName, setDisplayName] = useState(settings.displayName);
   const [url, setUrl] = useState(settings.ollamaUrl);
   const [model, setModel] = useState(settings.ollamaModel);
   const [importYear, setImportYear] = useState(settings.activeYear);
+  const [importReplace, setImportReplace] = useState(true);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+
+  useEffect(() => {
+    setDisplayName(settings.displayName);
+    setUrl(settings.ollamaUrl);
+    setModel(settings.ollamaModel);
+    setImportYear(settings.activeYear);
+  }, [settings]);
+
+  async function saveProfile() {
+    await onSaveSettings({ ...settings, displayName: displayName.trim() });
+    onToast('Profil mis à jour', 'success');
+  }
 
   async function saveAi() {
     await onSaveSettings({ ...settings, ollamaUrl: url.trim(), ollamaModel: model.trim() });
     await onRefreshOllama();
-    onToast('Paramètres Ollama enregistrés');
+    onToast('Paramètres Ollama enregistrés', 'success');
   }
 
   async function backupDb() {
-    const res = await callHost<{ cancelled: boolean; path?: string }>('backup.exportDb');
-    if (!res.cancelled) onToast(`Sauvegarde créée : ${res.path}`);
+    try {
+      const res = await callHost<{ cancelled: boolean; path?: string }>('backup.exportDb');
+      if (!res.cancelled) onToast(`Sauvegarde complète enregistrée : ${res.path}`, 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde', 'error');
+    }
+  }
+
+  function askRestoreDb() {
+    setConfirmAction({
+      title: 'Restaurer une sauvegarde (.db) ?',
+      message:
+        'La base actuelle sera remplacée par le fichier choisi. Une copie de sécurité automatique (.before-restore.bak) est créée avant le remplacement.',
+      confirmLabel: 'Choisir un fichier .db',
+      danger: false,
+      onConfirm: async () => {
+        try {
+          const res = await callHost<{
+            cancelled: boolean;
+            settings?: AppSettings;
+            snapshot?: YearSnapshot;
+          }>('backup.restoreDb');
+          if (!res.cancelled && res.settings && res.snapshot) {
+            onSettingsReplaced(res.settings, res.snapshot);
+            onToast('Sauvegarde restaurée avec succès !', 'success');
+          }
+        } catch (err) {
+          onToast(err instanceof Error ? err.message : 'Erreur restauration sauvegarde', 'error');
+        }
+      },
+    });
+  }
+
+  async function exportExcel() {
+    try {
+      const res = await callHost<{ cancelled: boolean; path?: string }>('excel.export', { year: settings.activeYear });
+      if (!res.cancelled) onToast(`Export Excel enregistré : ${res.path}`, 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Erreur export Excel', 'error');
+    }
+  }
+
+  function askLoadDemo() {
+    setConfirmAction({
+      title: 'Charger le budget d’exemple ?',
+      message:
+        'Cela remplacera les données actuelles par un jeu d’exemple fictif pour tester toutes les fonctionnalités. Fais une sauvegarde (.db) avant si tu as déjà saisi tes vrais chiffres.',
+      confirmLabel: 'Charger l’exemple',
+      danger: true,
+      onConfirm: async () => {
+        await onLoadDemo();
+      },
+    });
+  }
+
+  function askResetAll() {
+    setConfirmAction({
+      title: 'Réinitialiser tout le budget ?',
+      message:
+        'Toutes les opérations, règles et échéanciers seront supprimés et les catégories par défaut seront recréées à vide. Cette action est irréversible (sauf sauvegarde .db).',
+      confirmLabel: 'Tout effacer',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          const snap = await callHost<YearSnapshot>('data.resetAll', { year: settings.activeYear });
+          onSnapshotUpdated(snap);
+          onToast('Budget réinitialisé proprement.', 'success');
+        } catch (err) {
+          onToast(err instanceof Error ? err.message : 'Erreur réinitialisation', 'error');
+        }
+      },
+    });
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 820 }}>
-      {/* Appearance */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 860 }}>
+      {/* Profile & Appearance */}
       <div className="card">
         <div className="card-header">
           <div>
-            <h3 className="card-title">Apparence</h3>
-            <p className="card-subtitle">Thème de l’application et de la barre de titre Windows</p>
+            <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <User size={16} /> Profil & Apparence
+            </h3>
+            <p className="card-subtitle">Personnalisation locale, devise et thème synchronisé avec Windows</p>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
@@ -81,6 +192,42 @@ export function SettingsView({
             </button>
           </div>
         </div>
+
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <label className="field" style={{ flex: '1 1 200px' }}>
+            <span className="field-label">Prénom affiché sur la synthèse (optionnel)</span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                placeholder="Ex. Alex"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+              />
+              <button className="btn btn-sm" onClick={saveProfile}>
+                Enregistrer
+              </button>
+            </div>
+          </label>
+
+          <label className="field" style={{ minWidth: 190 }}>
+            <span className="field-label">Devise</span>
+            <select
+              className="select"
+              value={settings.currency}
+              onChange={(e) => {
+                onSaveSettings({ ...settings, currency: e.target.value });
+                onToast(`Devise changée en ${e.target.value}`, 'success');
+              }}
+            >
+              {CURRENCIES.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       </div>
 
       {/* Ollama */}
@@ -90,14 +237,25 @@ export function SettingsView({
             <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Bot size={16} /> IA locale (Ollama)
             </h3>
-            <p className="card-subtitle">Optionnelle — saisie en langage naturel et chat privé sur ton budget</p>
+            <p className="card-subtitle">Optionnelle — saisie rapide enrichie et chat privé 100 % hors-ligne</p>
           </div>
-          <span className={`pill ${ollamaStatus?.available ? 'pill-green' : 'pill-neutral'}`}>
-            {ollamaStatus?.available ? 'Connecté' : 'Non détecté'}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span className={`pill ${ollamaStatus?.available ? 'pill-green' : 'pill-neutral'}`}>
+              {ollamaStatus?.available ? 'Connecté' : 'Non détecté'}
+            </span>
+            <button
+              type="button"
+              className={`switch ${settings.aiEnabled ? 'on' : ''}`}
+              onClick={() => onSaveSettings({ ...settings, aiEnabled: !settings.aiEnabled })}
+              aria-label="Activer ou désactiver Ollama"
+              title={settings.aiEnabled ? 'IA locale activée' : 'IA locale désactivée'}
+            >
+              <span className="switch-knob" />
+            </button>
+          </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', opacity: settings.aiEnabled ? 1 : 0.55 }}>
           <input
             className="input"
             style={{ width: 220 }}
@@ -131,38 +289,66 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* Data & Excel */}
+      {/* Data, Excel & Backups */}
       <div className="card">
         <div className="card-header">
           <div>
             <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Database size={16} /> Données locales & Excel
+              <Database size={16} /> Données locales, Excel & Sauvegardes
             </h3>
-            <p className="card-subtitle">Base SQLite : <code>{dbPath}</code></p>
+            <p className="card-subtitle">
+              Stockage 100 % privé : <code>{dbPath}</code>
+            </p>
           </div>
+          <button className="btn btn-sm" onClick={() => callHost('backup.openDataFolder')}>
+            <FolderOpen size={14} /> Ouvrir le dossier
+          </button>
         </div>
 
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-          <input
-            type="number"
-            className="input num"
-            style={{ width: 88 }}
-            value={importYear}
-            onChange={(e) => setImportYear(Number(e.target.value) || settings.activeYear)}
-          />
-          <button className="btn btn-sm" onClick={() => onImportExcel(null, importYear)}>
-            <FileSpreadsheet size={14} /> Importer un fichier Excel (.xlsx)
-          </button>
-          <button className="btn btn-sm" onClick={backupDb}>
-            <Download size={14} /> Sauvegarder la base (.db)
-          </button>
-          <button className="btn btn-sm" onClick={() => callHost('backup.openDataFolder')}>
-            <FolderOpen size={14} /> Ouvrir le dossier des données
-          </button>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input
+              type="number"
+              className="input num"
+              style={{ width: 88 }}
+              value={importYear}
+              onChange={(e) => setImportYear(Number(e.target.value) || settings.activeYear)}
+              aria-label="Année d’import"
+            />
+            <select
+              className="select"
+              value={importReplace ? 'replace' : 'merge'}
+              onChange={(e) => setImportReplace(e.target.value === 'replace')}
+            >
+              <option value="replace">Remplacer les données existantes</option>
+              <option value="merge">Fusionner avec les données existantes</option>
+            </select>
+            <button className="btn btn-sm" onClick={() => onImportExcel(null, importYear, importReplace)}>
+              <FileSpreadsheet size={14} /> Importer Excel (.xlsx)
+            </button>
+            <button className="btn btn-sm" onClick={exportExcel}>
+              <Download size={14} /> Exporter Excel ({settings.activeYear})
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+            <button className="btn btn-primary btn-sm" onClick={backupDb}>
+              <Download size={14} /> Sauvegarder la base (.db)
+            </button>
+            <button className="btn btn-sm" onClick={askRestoreDb}>
+              <Upload size={14} /> Restaurer une sauvegarde (.db)
+            </button>
+            <button className="btn btn-sm" onClick={askLoadDemo}>
+              <Sparkles size={14} /> Charger un exemple
+            </button>
+            <button className="btn btn-danger btn-sm" onClick={askResetAll}>
+              <Trash2 size={14} /> Réinitialiser le budget
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Updates (Velopack + GitHub Releases) */}
+      {/* Updates */}
       <div className="card">
         <div className="card-header">
           <div>
@@ -171,12 +357,23 @@ export function SettingsView({
               Version installée : <strong className="num">v{version}</strong> · Dépôt public <code>xnooztvFR/FinLocal</code>
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12.5, color: 'var(--text-2)', marginRight: 6 }}>
+              <span>Auto au démarrage</span>
+              <button
+                type="button"
+                className={`switch ${settings.autoCheckUpdates ? 'on' : ''}`}
+                onClick={() => onSaveSettings({ ...settings, autoCheckUpdates: !settings.autoCheckUpdates })}
+                aria-label="Vérification automatique des mises à jour"
+              >
+                <span className="switch-knob" />
+              </button>
+            </label>
             <button className="btn btn-sm" onClick={onCheckUpdates}>
               <RefreshCw size={14} /> Vérifier
             </button>
             {updateInfo?.updateAvailable && (
-              <button className="btn btn-primary btn-sm" onClick={onApplyUpdate}>
+              <button className="btn btn-blue btn-sm" onClick={onApplyUpdate}>
                 <Download size={14} /> Installer v{updateInfo.newVersion}
               </button>
             )}
@@ -200,6 +397,21 @@ export function SettingsView({
           </div>
         )}
       </div>
+
+      {confirmAction && (
+        <ConfirmModal
+          title={confirmAction.title}
+          message={confirmAction.message}
+          confirmLabel={confirmAction.confirmLabel}
+          danger={confirmAction.danger}
+          onConfirm={async () => {
+            const fn = confirmAction.onConfirm;
+            setConfirmAction(null);
+            await fn();
+          }}
+          onCancel={() => setConfirmAction(null)}
+        />
+      )}
     </div>
   );
 }

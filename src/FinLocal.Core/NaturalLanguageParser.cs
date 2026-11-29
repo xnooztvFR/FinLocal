@@ -7,36 +7,38 @@ public static partial class NaturalLanguageParser
 {
     private static readonly (string[] Keywords, string[] CategoryHints)[] BuiltInHints =
     [
-        (["leclerc", "carrefour", "auchan", "lidl", "aldi", "intermarche", "monoprix", "franprix", "super u", "hyper u", "courses", "boulangerie", "supermarche", "picard", "biocoop"],
+        (["leclerc", "carrefour", "auchan", "lidl", "aldi", "intermarche", "monoprix", "franprix", "super u", "hyper u", "courses", "boulangerie", "supermarche", "picard", "biocoop", "grand frais", "marche", "primeur", "epicerie"],
             ["courses", "aliment", "supermarche"]),
         (["tabac", "clope", "cigarette", "vape", "civette"],
             ["cigarette", "tabac"]),
-        (["resto", "restaurant", "mcdo", "burger", "kebab", "pizza", "sushi", "uber eats", "deliveroo", "bar", "cafe", "bistrot", "brasserie"],
+        (["resto", "restaurant", "mcdo", "burger", "kebab", "pizza", "sushi", "uber eats", "deliveroo", "bar", "cafe", "bistrot", "brasserie", "dejeuner", "diner", "snack"],
             ["restaurant", "bar", "sortie"]),
-        (["edf", "engie", "totalenergies", "electricite", "gaz", "enedis"],
+        (["edf", "engie", "totalenergies", "electricite", "gaz", "enedis", "eau", "veolia", "suez"],
             ["electricite", "gaz", "energie"]),
-        (["loyer", "bail", "foncia", "nexity", "hlm"],
+        (["loyer", "bail", "foncia", "nexity", "hlm", "charges copro", "credit immo"],
             ["loyer", "logement"]),
-        (["orange", "sfr", "bouygues", "free mobile", "sosh", "red by sfr", "forfait"],
+        (["orange", "sfr", "bouygues", "free mobile", "sosh", "red by sfr", "forfait", "b&you"],
             ["mobile", "forfait", "telephone"]),
-        (["freebox", "bbox", "livebox", "fibre", "internet"],
+        (["freebox", "bbox", "livebox", "fibre", "internet", "box"],
             ["internet", "fibre"]),
         (["veto", "veterinaire", "croquette", "animalis", "maxi zoo", "chat", "chien"],
             ["animaux", "chat", "chien"]),
-        (["pharmacie", "medecin", "doctolib", "dentiste", "optique", "hopital", "sante", "mutuelle"],
+        (["pharmacie", "medecin", "docteur", "doctolib", "dentiste", "optique", "hopital", "sante", "mutuelle", "kine", "osteo", "laboratoire"],
             ["sante", "pharmacie", "mutuelle"]),
-        (["sncf", "navigo", "ratp", "uber", "essence", "total", "peage", "parking", "metro", "bus", "tram"],
+        (["sncf", "navigo", "ratp", "uber", "bolt", "essence", "gasoil", "carburant", "total", "peage", "parking", "metro", "bus", "tram", "garage", "controle technique"],
             ["transport", "auto"]),
-        (["zara", "hm", "uniqlo", "nike", "decathlon", "kiabi", "vetement", "chaussure"],
+        (["zara", "hm", "uniqlo", "nike", "decathlon", "kiabi", "vetement", "chaussure", "vinted", "action", "ikea", "maison", "deco", "coiffeur"],
             ["vetement", "achat"]),
-        (["salaire", "paie", "virement employeur", "prime"],
+        (["salaire", "paie", "virement employeur", "prime", "remboursement", "freelance", "facture client"],
             ["salaire", "revenu"]),
-        (["caf", "apl", "alloc", "france travail", "pole emploi"],
+        (["caf", "apl", "alloc", "france travail", "pole emploi", "bourse"],
             ["allocation", "aide", "prestation"]),
         (["cpam", "ameli", "ij ", "indemnite"],
             ["cpam", "ij"]),
-        (["netflix", "spotify", "disney", "amazon prime", "apple", "xbox", "playstation", "steam", "icloud", "chatgpt", "claude"],
+        (["netflix", "spotify", "disney", "amazon prime", "apple", "xbox", "playstation", "steam", "icloud", "chatgpt", "claude", "youtube", "canal", "deezer", "basic-fit", "salle de sport"],
             ["abonnement", "xbox", "loisir", "numerique"]),
+        (["fnac", "darty", "boulanger", "ldlc", "amazon", "cinema", "concert", "livre", "jeu", "sport"],
+            ["loisir", "high-tech", "achat"]),
         (["train", "avion", "hotel", "airbnb", "booking", "vacances", "voyage"],
             ["vacance", "voyage"]),
     ];
@@ -47,12 +49,21 @@ public static partial class NaturalLanguageParser
         var raw = (input ?? "").Trim();
         var norm = BudgetExcelService.Normalize(raw);
 
-        // Extract date hints
+        // 1. Extract date hints first and remove matched date span so date digits are never mistaken for amounts
         var date = now;
+        var textWithoutDate = raw;
         if (norm.Contains("avant-hier") || norm.Contains("avant hier"))
+        {
             date = now.AddDays(-2);
+        }
         else if (norm.Contains("hier"))
+        {
             date = now.AddDays(-1);
+        }
+        else if (norm.Contains("demain"))
+        {
+            date = now.AddDays(1);
+        }
         else
         {
             var dm = DateRegex().Match(raw);
@@ -63,26 +74,47 @@ public static partial class NaturalLanguageParser
                 var y = dm.Groups[3].Success ? int.Parse(dm.Groups[3].Value, CultureInfo.InvariantCulture) : now.Year;
                 if (y < 100) y += 2000;
                 if (m is >= 1 and <= 12 && d >= 1 && d <= DateTime.DaysInMonth(y, m))
+                {
                     date = new DateOnly(y, m, d);
+                    textWithoutDate = raw.Remove(dm.Index, dm.Length);
+                }
             }
         }
 
-        // Extract amount
+        // 2. Extract amount — prefer explicit currency/sign, then decimal amounts, then last plausible number
         decimal amount = 0;
         var explicitIncome = false;
-        var am = AmountRegex().Match(raw);
-        if (am.Success)
+        Match? bestAmountMatch = null;
+        var bestAmountScore = -1;
+
+        foreach (Match m in AmountRegex().Matches(textWithoutDate))
         {
-            var signStr = am.Groups[1].Value;
-            explicitIncome = signStr == "+";
-            var numStr = am.Groups[2].Value.Replace(" ", "").Replace(",", ".");
-            decimal.TryParse(numStr, NumberStyles.Any, CultureInfo.InvariantCulture, out amount);
+            var signStr = m.Groups[1].Value;
+            var numStr = m.Groups[2].Value.Replace(" ", "").Replace(",", ".");
+            var currStr = m.Groups[3].Value;
+            if (!decimal.TryParse(numStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var candidate))
+                continue;
+
+            var score = 0;
+            if (!string.IsNullOrEmpty(currStr)) score += 40;
+            if (!string.IsNullOrEmpty(signStr)) score += 30;
+            if (numStr.Contains('.')) score += 20;
+            if (m.Index == 0) score += 5;
+            if (candidate >= 10) score += 4;
+
+            if (score >= bestAmountScore)
+            {
+                bestAmountScore = score;
+                bestAmountMatch = m;
+                amount = candidate;
+                explicitIncome = signStr == "+";
+            }
         }
 
-        // Clean label
-        var label = raw;
-        if (am.Success)
-            label = label.Remove(am.Index, am.Length);
+        // 3. Clean label
+        var label = textWithoutDate;
+        if (bestAmountMatch is not null)
+            label = label.Remove(bestAmountMatch.Index, bestAmountMatch.Length);
         label = DateRegex().Replace(label, "");
         label = RelativeDateWordRegex().Replace(label, "");
         label = CurrencyTokenRegex().Replace(label, "");
@@ -90,8 +122,8 @@ public static partial class NaturalLanguageParser
         if (string.IsNullOrWhiteSpace(label))
             label = "Opération";
 
-        // Match category
-        var (cat, score) = MatchCategory(norm, categories, explicitIncome);
+        // 4. Match category
+        var (cat, score2) = MatchCategory(norm, categories, explicitIncome);
 
         return new ParsedQuickEntry(
             Amount: Math.Round(Math.Abs(amount), 2),
@@ -100,7 +132,7 @@ public static partial class NaturalLanguageParser
             Label: char.ToUpper(label[0]) + label[1..],
             Date: date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             UsedAi: false,
-            Confidence: score);
+            Confidence: score2);
     }
 
     public static (CategoryRecord? Category, double Score) MatchCategory(string normalizedText, List<CategoryRecord> categories, bool preferIncome)
@@ -156,13 +188,13 @@ public static partial class NaturalLanguageParser
         return (best, Math.Min(0.95, bestScore));
     }
 
-    [GeneratedRegex(@"([+-]?)\s*(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros)?", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"([+-]?)\s*(\d+(?:[.,]\d{1,2})?)\s*(€|eur|euros?)?", RegexOptions.IgnoreCase)]
     private static partial Regex AmountRegex();
 
     [GeneratedRegex(@"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b")]
     private static partial Regex DateRegex();
 
-    [GeneratedRegex(@"\b(avant[- ]hier|hier|aujourd'?hui)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(avant[- ]hier|hier|aujourd'?hui|demain)\b", RegexOptions.IgnoreCase)]
     private static partial Regex RelativeDateWordRegex();
 
     [GeneratedRegex(@"\b(euros?|eur)\b|€", RegexOptions.IgnoreCase)]

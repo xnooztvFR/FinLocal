@@ -70,6 +70,7 @@ jobs:
             --packVersion ${{ steps.ver.outputs.version }} `
             --packDir publish `
             --mainExe FinLocal.exe `
+            --icon src/FinLocal.Desktop/Assets/finlocal.ico `
             --outputDir Releases
 
       - name: Publish GitHub Release

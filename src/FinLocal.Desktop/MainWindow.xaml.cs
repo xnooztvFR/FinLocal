@@ -20,6 +20,10 @@ public partial class MainWindow : Window
         InitializeComponent();
         _db = new FinLocalDatabase(FinLocalDatabase.GetDefaultDbPath());
         _bridge = new BridgeController(_db, this, ApplyNativeTheme, EmitEventToUi);
+        var initialTheme = _db.GetSettings().Theme;
+        var isDark = string.Equals(initialTheme, "dark", StringComparison.OrdinalIgnoreCase);
+        Background = new SolidColorBrush(isDark ? Color.FromRgb(11, 15, 20) : Color.FromRgb(245, 246, 248));
+        SourceInitialized += (_, _) => ApplyNativeTheme(initialTheme);
         Loaded += OnLoaded;
     }
 

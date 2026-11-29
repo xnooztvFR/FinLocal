@@ -37,7 +37,7 @@ public sealed class FinLocalDatabase
         var conn = new SqliteConnection(_connectionString);
         conn.Open();
         using var pragma = conn.CreateCommand();
-        pragma.CommandText = "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;";
+        pragma.CommandText = "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;";
         pragma.ExecuteNonQuery();
         return conn;
     }
@@ -45,6 +45,10 @@ public sealed class FinLocalDatabase
     private void EnsureSchema()
     {
         using var conn = Open();
+        using var walCmd = conn.CreateCommand();
+        walCmd.CommandText = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;";
+        walCmd.ExecuteNonQuery();
+
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             CREATE TABLE IF NOT EXISTS categories (
@@ -86,6 +90,7 @@ public sealed class FinLocalDatabase
 
             CREATE INDEX IF NOT EXISTS idx_tx_year_month ON transactions(year, month);
             CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
+            CREATE INDEX IF NOT EXISTS idx_tx_cat_ym ON transactions(category_id, year, month);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_tx_exthash ON transactions(external_hash) WHERE external_hash IS NOT NULL;
 
             CREATE TABLE IF NOT EXISTS transfer_rules (
@@ -156,6 +161,166 @@ public sealed class FinLocalDatabase
             var d = defaults[i];
             UpsertCategory(new CategoryRecord(0, d.Name, d.Section, d.Group, (i + 1) * 10, 0, 0, d.Color, false));
         }
+    }
+
+    public void SeedDemoData(int year)
+    {
+        ClearAllBudgetData();
+        SeedDefaultTemplateIfEmpty();
+
+        var cats = GetCategories();
+        long Find(string part) => cats.First(c => c.Name.Contains(part, StringComparison.OrdinalIgnoreCase)).Id;
+
+        var salary = Find("Salaire");
+        var aides = Find("Allocations");
+        var rent = Find("Loyer");
+        var homeIns = Find("Assurance habitation");
+        var elec = Find("Électricité");
+        var internet = Find("Internet");
+        var mobile = Find("Forfait mobile");
+        var transport = Find("Transports");
+        var mutuelle = Find("Assurances & mutuelle");
+        var subs = Find("Abonnements numériques");
+        var food = Find("Courses");
+        var resto = Find("Restaurants");
+        var clothes = Find("Vêtements");
+        var health = Find("Santé");
+        var leisure = Find("Loisirs");
+
+        // Set helpful sample monthly budgets on key variable categories
+        foreach (var c in cats)
+        {
+            var budget = c.Id == food ? 400m
+                : c.Id == resto ? 160m
+                : c.Id == clothes ? 120m
+                : c.Id == leisure ? 150m
+                : 0m;
+            if (budget > 0)
+                UpsertCategory(c with { MonthlyBudget = budget });
+        }
+
+        var maxMonth = year == DateTime.Today.Year ? Math.Max(3, Math.Min(DateTime.Today.Month, 12)) : 6;
+        var cells = new List<(long CategoryId, int Year, int Month, decimal Total, string Source, string? Note)>();
+
+        decimal[] foodSeries = [345m, 318m, 372m, 360m, 395m, 340m, 412m, 355m, 330m, 365m, 350m, 420m];
+        decimal[] restoSeries = [115m, 92m, 148m, 130m, 175m, 140m, 185m, 160m, 110m, 125m, 138m, 190m];
+        decimal[] clothesSeries = [65m, 0m, 89m, 45m, 110m, 0m, 135m, 40m, 75m, 55m, 95m, 140m];
+        decimal[] leisureSeries = [58m, 74m, 42m, 85m, 120m, 64m, 95m, 110m, 48m, 79m, 62m, 130m];
+
+        for (var m = 1; m <= maxMonth; m++)
+        {
+            cells.Add((salary, year, m, 2450m, "Demo", "Salaire mensuel (exemple)"));
+            cells.Add((aides, year, m, 140m, "Demo", "Aide mensuelle (exemple)"));
+            cells.Add((rent, year, m, 760m, "Demo", "Loyer mensuel (exemple)"));
+            cells.Add((homeIns, year, m, 22m, "Demo", "Assurance habitation"));
+            cells.Add((elec, year, m, m is 1 or 2 or 11 or 12 ? 98m : 76m, "Demo", "Énergie"));
+            cells.Add((internet, year, m, 34.99m, "Demo", "Box fibre"));
+            cells.Add((mobile, year, m, 15.99m, "Demo", "Forfait mobile"));
+            cells.Add((transport, year, m, 75m, "Demo", "Abonnement transport"));
+            cells.Add((mutuelle, year, m, 44m, "Demo", "Mutuelle santé"));
+            cells.Add((subs, year, m, 27.98m, "Demo", "Streaming & cloud"));
+
+            if (m < maxMonth)
+            {
+                cells.Add((food, year, m, foodSeries[m - 1], "Demo", "Courses du mois"));
+                cells.Add((resto, year, m, restoSeries[m - 1], "Demo", "Sorties & restos"));
+                if (clothesSeries[m - 1] > 0)
+                    cells.Add((clothes, year, m, clothesSeries[m - 1], "Demo", "Achats vêtements"));
+                cells.Add((leisure, year, m, leisureSeries[m - 1], "Demo", "Loisirs"));
+                if (m % 2 == 0)
+                    cells.Add((health, year, m, 32m, "Demo", "Pharmacie"));
+            }
+        }
+
+        SetMonthlyCellTotalsBatch(cells);
+
+        // Add realistic dated transactions in the latest active month so users see detailed rows immediately
+        var mm = maxMonth.ToString("00", CultureInfo.InvariantCulture);
+        AddTransactionsBatch([
+            new(0, $"{year}-{mm}-03", year, maxMonth, food, 86.40m, "Supermarché hebdomadaire", false, "Manual", null, null),
+            new(0, $"{year}-{mm}-08", year, maxMonth, resto, 44.50m, "Dîner entre amis", false, "Manual", null, null),
+            new(0, $"{year}-{mm}-11", year, maxMonth, food, 94.20m, "Courses alimentaires", false, "Manual", null, null),
+            new(0, $"{year}-{mm}-14", year, maxMonth, health, 24.80m, "Pharmacie", false, "Manual", null, null),
+            new(0, $"{year}-{mm}-17", year, maxMonth, food, 78.90m, "Marché & primeur", false, "Manual", null, null),
+            new(0, $"{year}-{mm}-20", year, maxMonth, resto, 32.00m, "Déjeuner brasserie", false, "Manual", null, null),
+            new(0, $"{year}-{mm}-22", year, maxMonth, leisure, 59.99m, "Jeu / livre / cinéma", false, "Manual", null, null),
+        ]);
+
+        // Add 1 generic shared-housing transfer rule & 1 generic 4x installment plan
+        UpsertTransferRule(new TransferRuleRecord(
+            Id: 0,
+            Name: "Partage logement (50/50)",
+            Description: "Exemple : moitié du loyer, électricité et internet",
+            Multiplier: 0.5m,
+            SortOrder: 10,
+            IsActive: true,
+            Items: [new(rent, 1), new(elec, 1), new(internet, 1)]));
+
+        var startInstMonth = Math.Max(1, maxMonth - 1);
+        CreateInstallmentPlan(new InstallmentPlanRecord(
+            Id: 0,
+            Name: "Équipement maison 4x",
+            CategoryId: leisure,
+            MonthlyAmount: 85m,
+            StartYear: year,
+            StartMonth: startInstMonth,
+            TotalMonths: 4,
+            Note: "Exemple de paiement en 4 fois sans frais"));
+    }
+
+    public void BackupToFile(string destinationPath)
+    {
+        var fullDst = Path.GetFullPath(destinationPath);
+        if (string.Equals(fullDst, Path.GetFullPath(DbPath), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("La destination de sauvegarde doit être différente de la base active.");
+
+        if (File.Exists(fullDst))
+            File.Delete(fullDst);
+
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "VACUUM INTO $dst";
+        cmd.Parameters.AddWithValue("$dst", fullDst);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void RestoreFromFile(string sourcePath)
+    {
+        if (!File.Exists(sourcePath))
+            throw new FileNotFoundException("Fichier de sauvegarde introuvable.", sourcePath);
+
+        // Validate source file is a valid FinLocal SQLite database
+        var testCs = new SqliteConnectionStringBuilder
+        {
+            DataSource = sourcePath,
+            Mode = SqliteOpenMode.ReadOnly
+        }.ToString();
+
+        using (var testConn = new SqliteConnection(testCs))
+        {
+            testConn.Open();
+            using var check = testConn.CreateCommand();
+            check.CommandText = "SELECT COUNT(1) FROM sqlite_master WHERE type='table' AND name IN ('categories','transactions','settings')";
+            var count = Convert.ToInt64(check.ExecuteScalar());
+            if (count < 3)
+                throw new InvalidOperationException("Ce fichier ne semble pas être une sauvegarde FinLocal valide.");
+        }
+
+        // Keep an automatic safety copy of current DB before replacing
+        var safetyPath = DbPath + ".before-restore.bak";
+        try { BackupToFile(safetyPath); } catch { }
+
+        SqliteConnection.ClearAllPools();
+
+        foreach (var suffix in new[] { "-wal", "-shm" })
+        {
+            var sidecar = DbPath + suffix;
+            if (File.Exists(sidecar))
+                File.Delete(sidecar);
+        }
+
+        File.Copy(sourcePath, DbPath, overwrite: true);
+        EnsureSchema();
     }
 
     public void ClearAllBudgetData()
@@ -409,6 +574,53 @@ public sealed class FinLocalDatabase
         return tx with { Id = id, Date = dateStr, Year = year, Month = month, Amount = Math.Round(tx.Amount, 2) };
     }
 
+    public int AddTransactionsBatch(IEnumerable<TransactionRecord> transactions)
+    {
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        var added = 0;
+
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT OR IGNORE INTO transactions(tx_date, year, month, category_id, amount, label, is_monthly_base, source, installment_plan_id, external_hash)
+            VALUES($d, $y, $m, $c, $a, $l, $b, $s, $ip, $eh);
+            """;
+        var pD = cmd.Parameters.Add("$d", SqliteType.Text);
+        var pY = cmd.Parameters.Add("$y", SqliteType.Integer);
+        var pM = cmd.Parameters.Add("$m", SqliteType.Integer);
+        var pC = cmd.Parameters.Add("$c", SqliteType.Integer);
+        var pA = cmd.Parameters.Add("$a", SqliteType.Real);
+        var pL = cmd.Parameters.Add("$l", SqliteType.Text);
+        var pB = cmd.Parameters.Add("$b", SqliteType.Integer);
+        var pS = cmd.Parameters.Add("$s", SqliteType.Text);
+        var pIp = cmd.Parameters.Add("$ip", SqliteType.Integer);
+        var pEh = cmd.Parameters.Add("$eh", SqliteType.Text);
+        cmd.Prepare();
+
+        foreach (var item in transactions)
+        {
+            if (item.CategoryId <= 0 || item.Amount == 0) continue;
+            if (!DateOnly.TryParseExact(item.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
+                d = new DateOnly(item.Year > 0 ? item.Year : DateTime.Today.Year, Math.Clamp(item.Month > 0 ? item.Month : DateTime.Today.Month, 1, 12), 1);
+
+            pD.Value = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            pY.Value = d.Year;
+            pM.Value = d.Month;
+            pC.Value = item.CategoryId;
+            pA.Value = (double)Math.Round(item.Amount, 2);
+            pL.Value = item.Label.Trim();
+            pB.Value = item.IsMonthlyBase ? 1 : 0;
+            pS.Value = string.IsNullOrWhiteSpace(item.Source) ? "Manual" : item.Source;
+            pIp.Value = item.InstallmentPlanId.HasValue ? item.InstallmentPlanId.Value : DBNull.Value;
+            pEh.Value = string.IsNullOrWhiteSpace(item.ExternalHash) ? DBNull.Value : item.ExternalHash;
+            added += cmd.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+        return added;
+    }
+
     public void UpdateTransaction(TransactionRecord tx)
     {
         if (!DateOnly.TryParseExact(tx.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
@@ -446,13 +658,34 @@ public sealed class FinLocalDatabase
     /// </summary>
     public void SetMonthlyCellTotal(long categoryId, int year, int month, decimal targetTotal, string source = "Manual", string? note = null)
     {
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        SetMonthlyCellTotalInternal(conn, tx, categoryId, year, month, targetTotal, source, note);
+        tx.Commit();
+    }
+
+    public void SetMonthlyCellTotalsBatch(IEnumerable<(long CategoryId, int Year, int Month, decimal Total, string Source, string? Note)> items)
+    {
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        foreach (var it in items)
+            SetMonthlyCellTotalInternal(conn, tx, it.CategoryId, it.Year, it.Month, it.Total, it.Source, it.Note);
+        tx.Commit();
+    }
+
+    private static void SetMonthlyCellTotalInternal(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        long categoryId,
+        int year,
+        int month,
+        decimal targetTotal,
+        string source,
+        string? note)
+    {
         month = Math.Clamp(month, 1, 12);
         targetTotal = Math.Round(targetTotal, 2);
 
-        using var conn = Open();
-        using var tx = conn.BeginTransaction();
-
-        // Sum existing non-base (detailed) transactions in this cell
         decimal detailedSum = 0;
         using (var sumCmd = conn.CreateCommand())
         {
@@ -468,7 +701,6 @@ public sealed class FinLocalDatabase
             detailedSum = Math.Round(Convert.ToDecimal(sumCmd.ExecuteScalar()), 2);
         }
 
-        // Remove any previous monthly base row(s)
         using (var delCmd = conn.CreateCommand())
         {
             delCmd.Transaction = tx;
@@ -501,8 +733,6 @@ public sealed class FinLocalDatabase
             insCmd.Parameters.AddWithValue("$s", source);
             insCmd.ExecuteNonQuery();
         }
-
-        tx.Commit();
     }
 
     /// <summary>
@@ -512,7 +742,8 @@ public sealed class FinLocalDatabase
     {
         var snap = GetYearSnapshot(fromYear);
         var toSnap = fromYear == toYear ? snap : GetYearSnapshot(toYear);
-        var copied = 0;
+        var toByCat = toSnap.Rows.ToDictionary(r => r.Category.Id, r => r.Months[toMonth - 1].Total);
+        var batch = new List<(long CategoryId, int Year, int Month, decimal Total, string Source, string? Note)>();
 
         foreach (var row in snap.Rows)
         {
@@ -520,15 +751,16 @@ public sealed class FinLocalDatabase
             var srcAmount = row.Months[fromMonth - 1].Total;
             if (srcAmount == 0) continue;
 
-            var targetRow = toSnap.Rows.FirstOrDefault(r => r.Category.Id == row.Category.Id);
-            var existing = targetRow?.Months[toMonth - 1].Total ?? 0;
+            var existing = toByCat.GetValueOrDefault(row.Category.Id, 0m);
             if (!overwrite && existing != 0) continue;
 
-            SetMonthlyCellTotal(row.Category.Id, toYear, toMonth, srcAmount, "Recurring", "Reconduit du mois précédent");
-            copied++;
+            batch.Add((row.Category.Id, toYear, toMonth, srcAmount, "Recurring", "Reconduit du mois précédent"));
         }
 
-        return copied;
+        if (batch.Count > 0)
+            SetMonthlyCellTotalsBatch(batch);
+
+        return batch.Count;
     }
 
     // ---- Transfer Rules (e.g., shared bills / transfers) ----
@@ -742,21 +974,109 @@ public sealed class FinLocalDatabase
 
     public YearSnapshot GetYearSnapshot(int year)
     {
-        var categories = GetCategories(includeArchived: false);
-        var rules = GetTransferRules().Where(r => r.IsActive).ToList();
-        var installments = GetInstallmentPlans();
-        var txs = GetTransactions(year);
+        using var conn = Open();
 
-        var cellMap = new Dictionary<(long CategoryId, int Month), (decimal Total, int Count, bool Detailed)>();
-        foreach (var t in txs)
+        // 1. Active categories
+        var categories = new List<CategoryRecord>();
+        using (var cmd = conn.CreateCommand())
         {
-            var key = (t.CategoryId, t.Month);
-            cellMap.TryGetValue(key, out var cur);
-            cellMap[key] = (
-                Total: Math.Round(cur.Total + t.Amount, 2),
-                Count: cur.Count + 1,
-                Detailed: cur.Detailed || !t.IsMonthlyBase
-            );
+            cmd.CommandText = "SELECT id, name, section, group_name, sort_order, monthly_budget, default_monthly_amount, color, is_archived FROM categories WHERE is_archived = 0 ORDER BY section, sort_order, id";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                categories.Add(new CategoryRecord(
+                    Id: r.GetInt64(0),
+                    Name: r.GetString(1),
+                    Section: (CategorySection)r.GetInt32(2),
+                    GroupName: r.GetString(3),
+                    SortOrder: r.GetInt32(4),
+                    MonthlyBudget: Convert.ToDecimal(r.GetDouble(5)),
+                    DefaultMonthlyAmount: Convert.ToDecimal(r.GetDouble(6)),
+                    Color: r.GetString(7),
+                    IsArchived: r.GetInt32(8) != 0));
+            }
+        }
+
+        // 2. Active transfer rules + items
+        var rules = new List<TransferRuleRecord>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id, name, description, multiplier, sort_order, is_active FROM transfer_rules WHERE is_active = 1 ORDER BY sort_order, id";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                rules.Add(new TransferRuleRecord(
+                    Id: r.GetInt64(0),
+                    Name: r.GetString(1),
+                    Description: r.GetString(2),
+                    Multiplier: Convert.ToDecimal(r.GetDouble(3)),
+                    SortOrder: r.GetInt32(4),
+                    IsActive: true,
+                    Items: new List<TransferRuleItem>()));
+            }
+        }
+        if (rules.Count > 0)
+        {
+            var byId = rules.ToDictionary(x => x.Id);
+            using var itemCmd = conn.CreateCommand();
+            itemCmd.CommandText = "SELECT rule_id, category_id, sign FROM transfer_rule_items";
+            using var r = itemCmd.ExecuteReader();
+            while (r.Read())
+            {
+                if (byId.TryGetValue(r.GetInt64(0), out var rule))
+                    rule.Items.Add(new TransferRuleItem(r.GetInt64(1), r.GetInt32(2)));
+            }
+        }
+
+        // 3. Installment plans
+        var installments = new List<InstallmentPlanRecord>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id, name, category_id, monthly_amount, start_year, start_month, total_months, note FROM installment_plans ORDER BY start_year DESC, start_month DESC, id DESC";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                installments.Add(new InstallmentPlanRecord(
+                    Id: r.GetInt64(0),
+                    Name: r.GetString(1),
+                    CategoryId: r.GetInt64(2),
+                    MonthlyAmount: Math.Round(Convert.ToDecimal(r.GetDouble(3)), 2),
+                    StartYear: r.GetInt32(4),
+                    StartMonth: r.GetInt32(5),
+                    TotalMonths: r.GetInt32(6),
+                    Note: r.GetString(7)));
+            }
+        }
+
+        // 4. Aggregated monthly cells directly in SQL
+        var cellMap = new Dictionary<(long CategoryId, int Month), (decimal Total, int Count, bool Detailed)>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT category_id, month, SUM(amount), COUNT(1), MAX(CASE WHEN is_monthly_base = 0 THEN 1 ELSE 0 END)
+                FROM transactions
+                WHERE year = $y
+                GROUP BY category_id, month
+                """;
+            cmd.Parameters.AddWithValue("$y", year);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                cellMap[(r.GetInt64(0), r.GetInt32(1))] = (
+                    Total: Math.Round(Convert.ToDecimal(r.GetDouble(2)), 2),
+                    Count: r.GetInt32(3),
+                    Detailed: r.GetInt32(4) != 0);
+            }
+        }
+
+        // 5. Available years
+        var years = new SortedSet<int> { year, DateTime.Today.Year };
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT DISTINCT year FROM transactions ORDER BY year";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                years.Add(r.GetInt32(0));
         }
 
         var rows = new List<CategoryYearRow>(categories.Count);
@@ -833,7 +1153,7 @@ public sealed class FinLocalDatabase
 
         return new YearSnapshot(
             Year: year,
-            AvailableYears: GetAvailableYears(year),
+            AvailableYears: years.ToArray(),
             Categories: categories,
             Rows: rows,
             TransferRules: ruleRows,
