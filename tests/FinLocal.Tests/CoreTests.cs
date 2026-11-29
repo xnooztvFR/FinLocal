@@ -1,0 +1,180 @@
+using FinLocal.Core;
+
+namespace FinLocal.Tests;
+
+public sealed class CoreTests : IDisposable
+{
+    private readonly string _tempDir;
+
+    public CoreTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), "FinLocalTests_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_tempDir);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_tempDir, recursive: true); } catch { }
+    }
+
+    private FinLocalDatabase CreateDb(string name = "test.db") =>
+        new(Path.Combine(_tempDir, name));
+
+    [Fact]
+    public void MonthlyCellAndDetailedTransactions_DoNotDoubleCount()
+    {
+        var db = CreateDb();
+        db.SeedDefaultTemplateIfEmpty();
+        var food = db.GetCategories().First(c => c.Name.Contains("Courses"));
+
+        // Add two detailed transactions: 40 + 60 = 100
+        db.AddTransaction(new TransactionRecord(0, "2026-03-05", 2026, 3, food.Id, 40m, "Leclerc", false, "Manual", null, null));
+        db.AddTransaction(new TransactionRecord(0, "2026-03-12", 2026, 3, food.Id, 60m, "Carrefour", false, "Manual", null, null));
+
+        var snap = db.GetYearSnapshot(2026);
+        var cell = snap.Rows.First(r => r.Category.Id == food.Id).Months[2];
+        Assert.Equal(100m, cell.Total);
+        Assert.True(cell.HasDetailedTransactions);
+
+        // User edits Excel cell total directly to 150 -> base delta of +50 keeps detailed txs intact
+        db.SetMonthlyCellTotal(food.Id, 2026, 3, 150m);
+        var snap2 = db.GetYearSnapshot(2026);
+        Assert.Equal(150m, snap2.Rows.First(r => r.Category.Id == food.Id).Months[2].Total);
+        Assert.Equal(3, db.GetTransactions(2026, 3, food.Id).Count);
+    }
+
+    [Fact]
+    public void TransferRules_ComputeSignedSumsAndMultiplier()
+    {
+        var db = CreateDb();
+        var alloc = db.UpsertCategory(new CategoryRecord(0, "Allocations", CategorySection.Income, "Revenus", 10, 0, 0, "#10B981", false));
+        var rent = db.UpsertCategory(new CategoryRecord(0, "Loyer", CategorySection.Fixed, "Logement", 20, 0, 0, "#3B82F6", false));
+        var elec = db.UpsertCategory(new CategoryRecord(0, "Électricité", CategorySection.Fixed, "Abonnements", 30, 0, 0, "#2563EB", false));
+
+        db.SetMonthlyCellTotal(alloc.Id, 2026, 1, 200m);
+        db.SetMonthlyCellTotal(rent.Id, 2026, 1, 800m);
+        db.SetMonthlyCellTotal(elec.Id, 2026, 1, 100m);
+
+        db.UpsertTransferRule(new TransferRuleRecord(
+            0, "Partage charges", "", 1m, 10, true,
+            [new(rent.Id, 1), new(elec.Id, 1), new(alloc.Id, -1)]));
+
+        db.UpsertTransferRule(new TransferRuleRecord(
+            0, "Moitié loyer", "", 0.5m, 20, true,
+            [new(rent.Id, 1)]));
+
+        var snap = db.GetYearSnapshot(2026);
+        Assert.Equal(700m, snap.TransferRules[0].Months[0]); // 800 + 100 - 200
+        Assert.Equal(400m, snap.TransferRules[1].Months[0]); // 800 * 0.5
+    }
+
+    [Fact]
+    public void InstallmentPlan_SpansAcrossYears()
+    {
+        var db = CreateDb();
+        var tech = db.UpsertCategory(new CategoryRecord(0, "High-Tech", CategorySection.Variable, "Loisirs", 10, 0, 0, "#475569", false));
+
+        db.CreateInstallmentPlan(new InstallmentPlanRecord(0, "Console 4x", tech.Id, 125m, 2026, 11, 4, ""));
+
+        var snap2026 = db.GetYearSnapshot(2026);
+        var snap2027 = db.GetYearSnapshot(2027);
+        var row26 = snap2026.Rows.First(r => r.Category.Id == tech.Id);
+        var row27 = snap2027.Rows.First(r => r.Category.Id == tech.Id);
+
+        Assert.Equal(125m, row26.Months[10].Total); // Nov 2026
+        Assert.Equal(125m, row26.Months[11].Total); // Dec 2026
+        Assert.Equal(125m, row27.Months[0].Total);  // Jan 2027
+        Assert.Equal(125m, row27.Months[1].Total);  // Feb 2027
+        Assert.Equal(0m, row27.Months[2].Total);    // Mar 2027 stopped!
+    }
+
+    [Fact]
+    public void NaturalLanguageParser_ParsesFrenchQuickEntries()
+    {
+        var db = CreateDb();
+        db.SeedDefaultTemplateIfEmpty();
+        var cats = db.GetCategories();
+        var today = new DateOnly(2026, 11, 29);
+
+        var r1 = NaturalLanguageParser.ParseOffline("42,50 courses Leclerc hier", cats, today);
+        Assert.Equal(42.50m, r1.Amount);
+        Assert.Equal("2026-11-28", r1.Date);
+        Assert.Contains("Courses", r1.CategoryName);
+
+        var r2 = NaturalLanguageParser.ParseOffline("+2100 salaire", cats, today);
+        Assert.Equal(2100m, r2.Amount);
+        Assert.Contains("Salaire", r2.CategoryName);
+    }
+
+    [Fact]
+    public void BankCsvImport_ParsesFrenchFormatAndDetectsDuplicates()
+    {
+        var db = CreateDb();
+        db.SeedDefaultTemplateIfEmpty();
+        var cats = db.GetCategories();
+
+        var csv = """
+            Date;Libellé;Débit;Crédit
+            14/11/2026;CB CARREFOUR MARKET;54,90;
+            15/11/2026;VIREMENT SALAIRE;;2200,00
+            """;
+
+        var rows = BankCsvImportService.ParseCsvText(csv, cats, []);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(54.90m, rows[0].Amount);
+        Assert.False(rows[0].IsIncome);
+        Assert.Equal(2200m, rows[1].Amount);
+        Assert.True(rows[1].IsIncome);
+
+        // Second parse with existing hash flags duplicate
+        var rows2 = BankCsvImportService.ParseCsvText(csv, cats, [rows[0].ExternalHash]);
+        Assert.True(rows2[0].IsDuplicate);
+        Assert.False(rows2[1].IsDuplicate);
+    }
+
+    [Fact]
+    public void ExcelExportAndReimport_RoundTripsCleanly()
+    {
+        var db1 = CreateDb("src.db");
+        db1.SeedDefaultTemplateIfEmpty();
+        var cats = db1.GetCategories();
+        var salary = cats.First(c => c.Section == CategorySection.Income);
+        var rent = cats.First(c => c.Name.Contains("Loyer"));
+        var food = cats.First(c => c.Name.Contains("Courses"));
+
+        db1.SetMonthlyCellTotal(salary.Id, 2026, 1, 2500m);
+        db1.SetMonthlyCellTotal(rent.Id, 2026, 1, 750m);
+        db1.SetMonthlyCellTotal(food.Id, 2026, 1, 320m);
+
+        var xlsx = Path.Combine(_tempDir, "export.xlsx");
+        BudgetExcelService.ExportBudgetExcel(db1, 2026, xlsx);
+        Assert.True(File.Exists(xlsx));
+
+        var db2 = CreateDb("dst.db");
+        var summary = BudgetExcelService.ImportBudgetExcel(db2, xlsx, 2026, replaceExistingData: true);
+        var snap = db2.GetYearSnapshot(2026);
+        Assert.Equal(2500m, snap.Months[0].TotalIncome);
+        Assert.Equal(750m, snap.Months[0].TotalFixed);
+        Assert.Equal(320m, snap.Months[0].TotalVariable);
+        Assert.Equal(1430m, snap.Months[0].NetSavings);
+        Assert.True(summary.EntriesImported >= 3);
+    }
+
+    [Fact]
+    public void OptionalRealExcelImport_WhenEnvProvided_ImportsCleanly()
+    {
+        var path = Environment.GetEnvironmentVariable("FINLOCAL_VERIFY_XLSX");
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+
+        var db = CreateDb("verify.db");
+        var summary = BudgetExcelService.ImportBudgetExcel(db, path, 2026, replaceExistingData: true);
+        var snap = db.GetYearSnapshot(2026);
+        Assert.True(summary.CategoriesCreated > 0);
+        Assert.True(summary.EntriesImported > 0);
+        Assert.Empty(summary.Warnings);
+        Assert.NotEmpty(snap.Rows);
+        Console.WriteLine($"IMPORT_OK cats={summary.CategoriesCreated} entries={summary.EntriesImported} rules={summary.TransferRulesCreated}");
+        foreach (var r in snap.TransferRules)
+            Console.WriteLine($"RULE items={r.Rule.Items.Count}");
+    }
+}

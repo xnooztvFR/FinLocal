@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/FinLocal.Core/FinLocal.Core.csproj" />
+    <Project Path="src/FinLocal.Desktop/FinLocal.Desktop.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/FinLocal.Tests/FinLocal.Tests.csproj" />
+  </Folder>
+</Solution>

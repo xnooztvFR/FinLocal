@@ -1,0 +1,29 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.cache
+.vs/
+.idea/
+
+# Node / UI
+ui/node_modules/
+ui/dist/
+src/FinLocal.Desktop/wwwroot/
+
+# Releases / packaging
+Releases/
+publish/
+
+# Personal data — NEVER commit local databases or spreadsheets
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.xlsx
+*.csv
+*.log
+.env
+.env.local
