@@ -21,7 +21,7 @@ export function OnboardingModal() {
     toast(msg);
   }
 
-  async function start(kind: 'fresh' | 'demo' | 'excel', filePath: string | null = null) {
+  async function start(kind: 'fresh' | 'demo' | 'excel', useDesktopBudget = false) {
     setBusy(true);
     try {
       if (kind === 'fresh') {
@@ -31,7 +31,7 @@ export function OnboardingModal() {
         const res = await run(() => callHost<{ settings: AppSettings; snapshot: YearSnapshot }>('onboarding.loadDemo', { displayName: name.trim(), year }), 'Exemple');
         await finish(res, 'Budget d’exemple chargé. Vous pourrez tout effacer depuis les paramètres.');
       } else {
-        const res = await run(() => callHost<ExcelImportResult>('excel.pickAndImport', { filePath, year, replace: true }), 'Import Excel');
+        const res = await run(() => callHost<ExcelImportResult>('excel.pickAndImport', { useDesktopBudget, year, replace: true }), 'Import Excel');
         if (res && !res.cancelled && res.settings && res.snapshot) {
           await finish({ settings: res.settings, snapshot: res.snapshot }, `Excel importé : ${res.summary?.entriesImported ?? 0} montant(s).`);
         }
@@ -81,7 +81,7 @@ export function OnboardingModal() {
       </div>
       <div className="stack" style={{ gap: 8 }}>
         {boot.desktopBudgetPath &&
-          choice(<FileSpreadsheet size={18} />, 'Reprendre mon Budget.xlsx', 'Trouvé sur votre bureau : catégories, montants et règles sont importés.', () => start('excel', boot.desktopBudgetPath), true)}
+          choice(<FileSpreadsheet size={18} />, 'Reprendre mon Budget.xlsx', 'Trouvé sur votre bureau : catégories, montants et règles sont importés.', () => start('excel', true), true)}
         {choice(<SquarePen size={18} />, 'Partir de zéro', 'Des catégories courantes sont créées, à adapter librement.', () => start('fresh'), !boot.desktopBudgetPath)}
         {choice(<FileSpreadsheet size={18} />, 'Importer un tableau Excel', 'Choisissez un classeur .xlsx existant.', () => start('excel'))}
         {choice(<Sparkles size={18} />, 'Explorer avec un exemple', 'Un budget fictif pour tout essayer. Effaçable ensuite.', () => start('demo'))}

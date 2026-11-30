@@ -48,13 +48,14 @@ export interface AppCtx {
   confirm: (opts: ConfirmOptions) => Promise<boolean>;
   openQuickAdd: (prefill?: QuickAddPrefill) => void;
   ollama: OllamaStatus | null;
-  refreshOllama: () => Promise<void>;
+  refreshOllama: (force?: boolean) => Promise<void>;
   updateInfo: UpdateCheckResult | null;
   checkUpdates: (silent: boolean) => Promise<void>;
   goals: SavingsGoal[];
   setGoals: (g: SavingsGoal[]) => void;
   recurring: RecurringItem[];
   refreshRecurring: () => Promise<void>;
+  startTour: () => void;
   /** Exécute une action hôte et affiche l’erreur en toast si besoin. */
   run: <T>(fn: () => Promise<T>, errorPrefix?: string) => Promise<T | undefined>;
 }

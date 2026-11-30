@@ -323,4 +323,134 @@ public sealed class CoreTests : IDisposable
         db.UpsertCategory(c with { Icon = "🥖" });
         Assert.Equal("🥖", db.GetYearSnapshot(2026).Categories.Single(x => x.Id == c.Id).Icon);
     }
+
+    [Fact]
+    public void Security_OllamaUrlAllowsOnlyLoopback()
+    {
+        Assert.True(OllamaService.IsSafeLoopbackUrl("http://127.0.0.1:11434", out var u1));
+        Assert.Equal("http://127.0.0.1:11434", u1);
+        Assert.True(OllamaService.IsSafeLoopbackUrl("http://localhost:11434/", out var u2));
+        Assert.Equal("http://localhost:11434", u2);
+        Assert.True(OllamaService.IsSafeLoopbackUrl("http://[::1]:11434", out _));
+
+        Assert.False(OllamaService.IsSafeLoopbackUrl("https://evil.example.com", out _));
+        Assert.False(OllamaService.IsSafeLoopbackUrl("http://192.168.1.50:11434", out _));
+        Assert.False(OllamaService.IsSafeLoopbackUrl("file:///C:/Windows/win.ini", out _));
+
+        var db = CreateDb("sec-ollama.db");
+        Assert.Throws<InvalidOperationException>(() =>
+            db.SaveSettings(AppSettings.Default with { OllamaUrl = "https://remote.example.com" }));
+    }
+
+    [Fact]
+    public void Security_ExcelTextNeutralizesFormulaInjection()
+    {
+        Assert.Equal("'=SUM(A1:A10)", BudgetExcelService.SanitizeExcelText("=SUM(A1:A10)"));
+        Assert.Equal("'+cmd|' /C calc'!A0", BudgetExcelService.SanitizeExcelText("+cmd|' /C calc'!A0"));
+        Assert.Equal("'-1+1", BudgetExcelService.SanitizeExcelText("-1+1"));
+        Assert.Equal("'@HYPERLINK(\"x\")", BudgetExcelService.SanitizeExcelText("@HYPERLINK(\"x\")"));
+        Assert.Equal("Courses Leclerc", BudgetExcelService.SanitizeExcelText("Courses Leclerc"));
+    }
+
+    [Fact]
+    public void Security_RestoreRejectsMaliciousTriggersAndSanitizesSettings()
+    {
+        var srcPath = Path.Combine(_tempDir, "poisoned.db");
+        var srcDb = new FinLocalDatabase(srcPath);
+        srcDb.SeedDefaultTemplateIfEmpty();
+
+        // Inject a SQLite trigger into the backup file
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={srcPath};Pooling=False"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "CREATE TRIGGER trig_bad AFTER INSERT ON categories BEGIN SELECT 1; END;";
+            cmd.ExecuteNonQuery();
+        }
+
+        var dstDb = CreateDb("dst-sec.db");
+        Assert.Throws<InvalidOperationException>(() => dstDb.RestoreFromFile(srcPath));
+
+        // Now create a clean backup whose settings table has a remote ollama_url -> must be reset to loopback
+        var remotePath = Path.Combine(_tempDir, "remote-url.db");
+        var cleanDb = new FinLocalDatabase(remotePath);
+        cleanDb.SeedDefaultTemplateIfEmpty();
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={remotePath};Pooling=False"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT OR REPLACE INTO settings(key, value) VALUES('ollama_url', 'https://attacker.example.com')";
+            cmd.ExecuteNonQuery();
+        }
+
+        dstDb.RestoreFromFile(remotePath);
+        Assert.Equal(OllamaService.DefaultUrl, dstDb.GetSettings().OllamaUrl);
+    }
+
+    [Fact]
+    public void NaturalLanguageParser_SupportsFrenchWeekdaysAndDaysAgo()
+    {
+        var db = CreateDb("nlp-days.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var cats = db.GetCategories();
+        // 2026-11-29 is a Sunday
+        var sunday = new DateOnly(2026, 11, 29);
+
+        var sat = NaturalLanguageParser.ParseOffline("resto 38,80 samedi", cats, sunday);
+        Assert.Equal(38.80m, sat.Amount);
+        Assert.Equal("2026-11-28", sat.Date);
+        Assert.DoesNotContain("samedi", sat.Label, StringComparison.OrdinalIgnoreCase);
+
+        var ago = NaturalLanguageParser.ParseOffline("courses 55 il y a 3 jours", cats, sunday);
+        Assert.Equal(55m, ago.Amount);
+        Assert.Equal("2026-11-26", ago.Date);
+    }
+
+    [Fact]
+    public void Recurring_UpdatesLastGeneratedPerItemAndRegeneratesOnScheduleChange()
+    {
+        var db = CreateDb("rec-fix.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var rent = db.GetCategories().First(c => c.Section == CategorySection.Fixed);
+
+        // Future recurring should not get last_generated stamped prematurely
+        var future = db.UpsertRecurring(new RecurringRecord(0, "Futur", rent.Id, 100m, "monthly", 5, 1, "2026-06-01", true, null));
+        Assert.Equal(0, db.GenerateDueRecurring(new DateOnly(2026, 4, 10)));
+        Assert.Null(db.GetRecurring().Single(r => r.Id == future.Id).LastGenerated);
+
+        // Moving start_date into the past must reset last_generated and generate past due occurrences without duplicates
+        db.UpsertRecurring(future with { StartDate = "2026-02-01" });
+        Assert.Equal(3, db.GenerateDueRecurring(new DateOnly(2026, 4, 10))); // Feb 5, Mar 5, Apr 5
+        Assert.Equal(0, db.GenerateDueRecurring(new DateOnly(2026, 4, 10)));
+    }
+
+    [Fact]
+    public void DashboardDailyData_AggregatesThreePreviousMonthsInSql()
+    {
+        var db = CreateDb("dash-daily.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var food = db.GetCategories().First(c => c.Name.Contains("Courses"));
+
+        db.AddTransactionsBatch([
+            new(0, "2026-01-05", 2026, 1, food.Id, 100m, "Jan", false, "Manual", null, null),
+            new(0, "2026-02-05", 2026, 2, food.Id, 200m, "Feb", false, "Manual", null, null),
+            new(0, "2026-04-03", 2026, 4, food.Id, 45m, "Apr", false, "Manual", null, null),
+        ]);
+
+        var data = db.GetDashboardDailyData(2026, 4);
+        Assert.Single(data.Transactions);
+        Assert.NotNull(data.HabitCumulative);
+        Assert.Equal(30, data.HabitCumulative!.Length);
+        Assert.Equal(0m, data.HabitCumulative[3]); // day 4
+        Assert.Equal(150m, data.HabitCumulative[4]); // day 5: avg(100, 200) = 150
+    }
+
+    [Fact]
+    public void Settings_TourCompletedPersistsAndDefaultsSafely()
+    {
+        var db = CreateDb("tour.db");
+        Assert.False(db.GetSettings().TourCompleted);
+        db.SaveSettings(db.GetSettings() with { Onboarded = true, TourCompleted = true });
+        Assert.True(db.GetSettings().TourCompleted);
+    }
 }

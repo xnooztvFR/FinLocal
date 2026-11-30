@@ -126,7 +126,7 @@ export function isTyping(): boolean {
 }
 
 export function anyModalOpen(): boolean {
-  return document.querySelector('.overlay') !== null;
+  return document.querySelector('.overlay, .tour-layer') !== null;
 }
 
 /* ───────────── Tuile d’icône colorée (style Réglages Apple) ───────────── */

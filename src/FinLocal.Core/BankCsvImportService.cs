@@ -6,8 +6,16 @@ namespace FinLocal.Core;
 
 public static class BankCsvImportService
 {
+    public const long MaxCsvFileBytes = 25L * 1024 * 1024; // 25 Mo
+
     public static List<CsvPreviewRow> ParseCsv(string filePath, List<CategoryRecord> categories, HashSet<string> existingHashes)
     {
+        var info = new FileInfo(filePath);
+        if (!info.Exists)
+            throw new FileNotFoundException("Fichier CSV introuvable.", filePath);
+        if (info.Length > MaxCsvFileBytes)
+            throw new InvalidOperationException("Le fichier CSV dépasse la taille maximale autorisée (25 Mo).");
+
         var bytes = File.ReadAllBytes(filePath);
         string text;
         try

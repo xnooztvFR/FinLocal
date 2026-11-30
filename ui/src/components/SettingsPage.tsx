@@ -20,7 +20,7 @@ const SECTIONS = [
 
 export function SettingsPage() {
   const app = useApp();
-  const { settings, saveSettings, currency, snapshot, boot, year, run, toast, confirm, replaceAll, setSnapshot, ollama, refreshOllama, updateInfo, checkUpdates } = app;
+  const { settings, saveSettings, currency, snapshot, boot, year, run, toast, confirm, replaceAll, setSnapshot, ollama, refreshOllama, updateInfo, checkUpdates, startTour } = app;
   const [name, setName] = useState(settings.displayName);
   const [catModal, setCatModal] = useState<CategoryRecord | null>(null);
   const [showArchived, setShowArchived] = useState(false);
@@ -41,7 +41,7 @@ export function SettingsPage() {
       confirmLabel: 'Choisir le fichier',
     });
     if (!replace) return;
-    const res = await run(() => callHost<ExcelImportResult>('excel.pickAndImport', { filePath: null, year, replace: true }), 'Import Excel');
+    const res = await run(() => callHost<ExcelImportResult>('excel.pickAndImport', { useDesktopBudget: false, year, replace: true }), 'Import Excel');
     if (!res || res.cancelled || !res.settings || !res.snapshot) return;
     replaceAll(res.settings, res.snapshot);
     toast(`Excel importé : ${res.summary?.categoriesCreated ?? 0} catégorie(s), ${res.summary?.entriesImported ?? 0} montant(s).`);
@@ -90,7 +90,7 @@ export function SettingsPage() {
     if (!ok) return;
     const snap = await run(() => callHost<YearSnapshot>('data.resetAll', { year }), 'Réinitialisation');
     if (snap) {
-      setSnapshot(snap);
+      replaceAll(settings, snap);
       toast('Toutes les données ont été effacées.');
     }
   }
@@ -184,6 +184,13 @@ export function SettingsPage() {
                   { value: 'dark', label: 'Sombre' },
                 ]}
               />
+            </div>
+            <div className="set-row">
+              <div className="lbl">
+                <strong>Visite guidée</strong>
+                <span>Parcourez les écrans essentiels de FinLocal en 10 étapes rapides.</span>
+              </div>
+              <button className="btn" onClick={startTour}>Relancer le tutoriel</button>
             </div>
             <div className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 14 }}>
               <div className="lbl">
@@ -316,7 +323,7 @@ export function SettingsPage() {
                     </span>
                   </div>
                   <span className={`pill ${ollama?.available ? 'pill-pos' : 'pill-neutral'}`}>{ollama?.available ? 'Prêt' : 'Indisponible'}</span>
-                  <button className="icon-btn" onClick={() => refreshOllama()} aria-label="Vérifier à nouveau" title="Vérifier à nouveau">
+                  <button className="icon-btn" onClick={() => refreshOllama(true)} aria-label="Vérifier à nouveau" title="Vérifier à nouveau">
                     <RefreshCw size={16} />
                   </button>
                   {!ollama?.available && (
@@ -336,7 +343,7 @@ export function SettingsPage() {
                     onBlur={async () => {
                       if (ollamaUrl.trim() && ollamaUrl !== settings.ollamaUrl) {
                         await saveSettings({ ollamaUrl: ollamaUrl.trim() });
-                        refreshOllama();
+                        refreshOllama(true);
                       }
                     }}
                   />
@@ -388,7 +395,7 @@ export function SettingsPage() {
             {[
               ['Ctrl K', 'Ajouter une opération'],
               ['Maj Entrée', 'Ajouter et enchaîner une autre saisie'],
-              ['Alt 1 à 6', 'Aller à une page'],
+              ['Alt 1 à 7', 'Aller à une page'],
               ['Page préc. / Page suiv.', 'Mois précédent / suivant'],
               ['/', 'Rechercher dans les opérations'],
               ['↑ ↓, Suppr', 'Parcourir et supprimer des opérations'],

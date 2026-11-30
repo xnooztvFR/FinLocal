@@ -23,6 +23,8 @@ public sealed class BridgeController
     private readonly Window _owner;
     private readonly Action<string> _onThemeChanged;
     private readonly Action<string, object?> _emitEvent;
+    private CancellationTokenSource? _quickParseCts;
+    private readonly object _quickParseLock = new();
 
     public BridgeController(
         FinLocalDatabase db,
@@ -40,37 +42,38 @@ public sealed class BridgeController
     {
         return method switch
         {
-            "app.bootstrap" => Bootstrap(),
-            "settings.save" => SaveSettings(p),
-            "budget.getYear" => _db.GetYearSnapshot(GetInt(p, "year", DateTime.Today.Year)),
-            "budget.setCell" => SetCell(p),
-            "budget.copyPrevMonth" => CopyPrevMonth(p),
-            "budget.copyMonth" => CopyMonth(p),
-            "categories.upsert" => UpsertCategory(p),
-            "categories.delete" => DeleteCategory(p),
-            "categories.all" => _db.GetAllCategories(),
-            "goals.list" => _db.GetGoals(),
-            "goals.upsert" => UpsertGoal(p),
-            "goals.adjust" => AdjustGoal(p),
-            "goals.delete" => DeleteGoal(p),
-            "recurring.list" => ListRecurring(),
-            "recurring.upsert" => UpsertRecurring(p),
-            "recurring.delete" => DeleteRecurring(p),
-            "transactions.list" => ListTransactions(p),
-            "transactions.add" => AddTransaction(p),
-            "transactions.update" => UpdateTransaction(p),
-            "transactions.delete" => DeleteTransaction(p),
-            "rules.upsert" => UpsertRule(p),
-            "rules.delete" => DeleteRule(p),
-            "installments.create" => CreateInstallment(p),
-            "installments.delete" => DeleteInstallment(p),
-            "onboarding.startFresh" => StartFresh(p),
-            "onboarding.loadDemo" => LoadDemo(p),
-            "data.resetAll" => ResetAllData(p),
+            "app.bootstrap" => await Task.Run(Bootstrap),
+            "settings.save" => await Task.Run(() => SaveSettings(p)),
+            "budget.getYear" => await Task.Run(() => _db.GetYearSnapshot(GetInt(p, "year", DateTime.Today.Year))),
+            "budget.setCell" => await Task.Run(() => SetCell(p)),
+            "budget.copyPrevMonth" => await Task.Run(() => CopyPrevMonth(p)),
+            "budget.copyMonth" => await Task.Run(() => CopyMonth(p)),
+            "dashboard.getDailyData" => await Task.Run(() => GetDashboardDailyData(p)),
+            "categories.upsert" => await Task.Run(() => UpsertCategory(p)),
+            "categories.delete" => await Task.Run(() => DeleteCategory(p)),
+            "categories.all" => await Task.Run(_db.GetAllCategories),
+            "goals.list" => await Task.Run(_db.GetGoals),
+            "goals.upsert" => await Task.Run(() => UpsertGoal(p)),
+            "goals.adjust" => await Task.Run(() => AdjustGoal(p)),
+            "goals.delete" => await Task.Run(() => DeleteGoal(p)),
+            "recurring.list" => await Task.Run(ListRecurring),
+            "recurring.upsert" => await Task.Run(() => UpsertRecurring(p)),
+            "recurring.delete" => await Task.Run(() => DeleteRecurring(p)),
+            "transactions.list" => await Task.Run(() => ListTransactions(p)),
+            "transactions.add" => await Task.Run(() => AddTransaction(p)),
+            "transactions.update" => await Task.Run(() => UpdateTransaction(p)),
+            "transactions.delete" => await Task.Run(() => DeleteTransaction(p)),
+            "rules.upsert" => await Task.Run(() => UpsertRule(p)),
+            "rules.delete" => await Task.Run(() => DeleteRule(p)),
+            "installments.create" => await Task.Run(() => CreateInstallment(p)),
+            "installments.delete" => await Task.Run(() => DeleteInstallment(p)),
+            "onboarding.startFresh" => await Task.Run(() => StartFresh(p)),
+            "onboarding.loadDemo" => await Task.Run(() => LoadDemo(p)),
+            "data.resetAll" => await Task.Run(() => ResetAllData(p)),
             "excel.pickAndImport" => await PickAndImportExcelAsync(p),
             "excel.export" => await ExportExcelAsync(p),
             "csv.pickAndPreview" => await PickAndPreviewCsvAsync(),
-            "csv.commit" => CommitCsv(p),
+            "csv.commit" => await Task.Run(() => CommitCsv(p)),
             "ai.status" => await GetOllamaStatusAsync(p),
             "ai.parseQuick" => await ParseQuickEntryAsync(p),
             "ai.chat" => await ChatAsync(p),
@@ -82,6 +85,13 @@ public sealed class BridgeController
             "backup.openDataFolder" => OpenDataFolder(),
             _ => throw new InvalidOperationException($"Méthode inconnue : {method}")
         };
+    }
+
+    private object GetDashboardDailyData(JsonElement p)
+    {
+        var year = GetInt(p, "year", DateTime.Today.Year);
+        var month = Math.Clamp(GetInt(p, "month", DateTime.Today.Month), 1, 12);
+        return _db.GetDashboardDailyData(year, month);
     }
 
     private object Bootstrap()
@@ -312,7 +322,10 @@ public sealed class BridgeController
     {
         var year = GetInt(p, "year", DateTime.Today.Year);
         var replace = !p.TryGetProperty("replace", out var rep) || rep.GetBoolean();
-        var path = p.TryGetProperty("filePath", out var fp) ? fp.GetString() : null;
+        var useDesktopBudget = p.TryGetProperty("useDesktopBudget", out var udb) && udb.ValueKind == JsonValueKind.True;
+
+        // Sécurité (SEC-06) : jamais de chemin arbitraire venu du JS ; seul le Budget.xlsx détecté côté C# ou un dialogue natif Windows est accepté.
+        var path = useDesktopBudget ? FindDesktopBudgetExcel() : null;
 
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -417,22 +430,36 @@ public sealed class BridgeController
         var s = _db.GetSettings();
         var url = p.TryGetProperty("url", out var u) && !string.IsNullOrWhiteSpace(u.GetString()) ? u.GetString()! : s.OllamaUrl;
         var model = p.TryGetProperty("model", out var m) && !string.IsNullOrWhiteSpace(m.GetString()) ? m.GetString()! : s.OllamaModel;
-        return await _ollama.GetStatusAsync(url, model);
+        var force = p.TryGetProperty("force", out var f) && f.ValueKind == JsonValueKind.True;
+        return await _ollama.GetStatusAsync(url, model, forceRefresh: force);
     }
 
     private async Task<object> ParseQuickEntryAsync(JsonElement p)
     {
         var text = p.GetProperty("text").GetString() ?? "";
         var useAi = !p.TryGetProperty("useAi", out var a) || a.GetBoolean();
-        var cats = _db.GetCategories();
-        var settings = _db.GetSettings();
+        var cats = await Task.Run(() => _db.GetCategories());
 
-        if (useAi && settings.AiEnabled)
+        if (!useAi)
+            return NaturalLanguageParser.ParseOffline(text, cats);
+
+        var settings = await Task.Run(_db.GetSettings);
+        if (!settings.AiEnabled)
+            return NaturalLanguageParser.ParseOffline(text, cats);
+
+        // Annule toute analyse IA précédente encore en vol pour ne pas saturer le GPU pendant la frappe
+        CancellationTokenSource cts;
+        lock (_quickParseLock)
         {
-            var status = await _ollama.GetStatusAsync(settings.OllamaUrl, settings.OllamaModel);
-            if (status.Available && status.InstalledModels.Count > 0)
-                return await _ollama.ParseQuickEntryWithAiAsync(status.Url, status.SelectedModel, text, cats);
+            _quickParseCts?.Cancel();
+            _quickParseCts?.Dispose();
+            _quickParseCts = new CancellationTokenSource();
+            cts = _quickParseCts;
         }
+
+        var status = await _ollama.GetStatusAsync(settings.OllamaUrl, settings.OllamaModel, forceRefresh: false, ct: cts.Token);
+        if (status.Available && status.InstalledModels.Count > 0)
+            return await _ollama.ParseQuickEntryWithAiAsync(status.Url, status.SelectedModel, text, cats, cts.Token);
 
         return NaturalLanguageParser.ParseOffline(text, cats);
     }
@@ -446,15 +473,15 @@ public sealed class BridgeController
             ? h.Deserialize<List<ChatMessageDto>>(JsonOpts) ?? []
             : [];
 
-        var settings = _db.GetSettings();
-        var status = await _ollama.GetStatusAsync(settings.OllamaUrl, settings.OllamaModel);
+        var settings = await Task.Run(_db.GetSettings);
+        var status = await _ollama.GetStatusAsync(settings.OllamaUrl, settings.OllamaModel, forceRefresh: false);
         if (!status.Available)
-            throw new InvalidOperationException("Ollama n'est pas détecté en local. Lance Ollama puis réessaie.");
+            throw new InvalidOperationException(status.Error ?? "Ollama n'est pas détecté en local. Lance Ollama puis réessaie.");
         if (status.InstalledModels.Count == 0)
             throw new InvalidOperationException("Aucun modèle installé dans Ollama (lance : ollama pull qwen2.5:7b).");
 
-        var ctx = _db.BuildCompactAiContext(year, month);
-        var reply = await _ollama.ChatAboutBudgetAsync(status.Url, status.SelectedModel, ctx, history, question);
+        var ctx = await Task.Run(() => _db.BuildCompactAiContext(year, month));
+        var reply = await _ollama.ChatAboutBudgetAsync(status.Url, status.SelectedModel, ctx, history, question, settings.Currency);
         return new { reply, model = status.SelectedModel };
     }
 

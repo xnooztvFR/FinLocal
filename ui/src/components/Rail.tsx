@@ -18,7 +18,7 @@ export function Rail({ page, alerts }: { page: PageId; alerts: number }) {
 
   return (
     <div className="rail-wrap">
-      <nav className="rail" aria-label="Navigation principale">
+      <nav className="rail" data-tour="rail-nav" aria-label="Navigation principale">
         <img src="./finlocal-icon.png" alt="FinLocal" className="rail-logo" />
         <button className="rail-add" onClick={() => openQuickAdd()} aria-label="Ajouter une opération (Ctrl K)" title="Ajouter une opération (Ctrl K)">
           <Plus size={24} strokeWidth={2.2} />

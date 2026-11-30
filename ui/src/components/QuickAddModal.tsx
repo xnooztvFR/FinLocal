@@ -15,7 +15,7 @@ interface Overrides {
 }
 
 export function QuickAddModal({ prefill, onClose }: { prefill: QuickAddPrefill; onClose: () => void }) {
-  const { snapshot, year, month, currency, run, setSnapshot, toast } = useApp();
+  const { snapshot, year, month, currency, settings, ollama, run, setSnapshot, toast } = useApp();
   const [text, setText] = useState(prefill.text ?? '');
   const [parsed, setParsed] = useState<ParsedQuickEntry | null>(null);
   const [parsing, setParsing] = useState(false);
@@ -40,27 +40,47 @@ export function QuickAddModal({ prefill, onClose }: { prefill: QuickAddPrefill; 
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  // Analyse au fil de la frappe (locale, ou Ollama si activé et disponible)
+  // PERF-05 : analyse locale quasi-instantanée (70 ms), puis affinage IA Ollama après pause (550 ms) avec annulation côté hôte
+  const aiAvailable = Boolean(settings.aiEnabled && ollama?.available && ollama.installedModels.length > 0);
   useEffect(() => {
     const t = text.trim();
     if (!t) {
       setParsed(null);
+      setParsing(false);
       return;
     }
     const id = ++seq.current;
-    setParsing(true);
-    const timer = window.setTimeout(async () => {
+    const offlineTimer = window.setTimeout(async () => {
       try {
-        const res = await callHost<ParsedQuickEntry>('ai.parseQuick', { text: t, useAi: true });
+        const res = await callHost<ParsedQuickEntry>('ai.parseQuick', { text: t, useAi: false });
         if (id === seq.current) setParsed(res);
       } catch {
         if (id === seq.current) setParsed(null);
-      } finally {
-        if (id === seq.current) setParsing(false);
       }
-    }, 320);
-    return () => window.clearTimeout(timer);
-  }, [text]);
+    }, 70);
+
+    let aiTimer: number | undefined;
+    if (aiAvailable) {
+      setParsing(true);
+      aiTimer = window.setTimeout(async () => {
+        try {
+          const res = await callHost<ParsedQuickEntry>('ai.parseQuick', { text: t, useAi: true });
+          if (id === seq.current) setParsed(res);
+        } catch {
+          /* conserve le résultat hors-ligne */
+        } finally {
+          if (id === seq.current) setParsing(false);
+        }
+      }, 550);
+    } else {
+      setParsing(false);
+    }
+
+    return () => {
+      window.clearTimeout(offlineTimer);
+      if (aiTimer !== undefined) window.clearTimeout(aiTimer);
+    };
+  }, [text, aiAvailable]);
 
   const fallbackDate = defaultDateFor(year, month);
   const amountStr = ov.amount ?? (parsed && parsed.amount ? toEditable(Math.abs(parsed.amount)) : '');

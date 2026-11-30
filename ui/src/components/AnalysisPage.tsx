@@ -123,7 +123,7 @@ export function AnalysisPage() {
         </div>
       </header>
 
-      <div className="dash-grid">
+      <div className="dash-grid" data-tour="analysis-board">
         <div className="stack" style={{ gap: 20 }}>
           <section className="card">
             <div className="card-head">
@@ -206,7 +206,7 @@ export function AnalysisPage() {
                   <button className="btn" onClick={() => callHost('ai.openOllamaDownload')}>Télécharger Ollama</button>
                 )}
                 {settings.aiEnabled ? (
-                  <button className="btn btn-ghost" onClick={() => refreshOllama()}>Vérifier à nouveau</button>
+                  <button className="btn btn-ghost" onClick={() => refreshOllama(true)}>Vérifier à nouveau</button>
                 ) : (
                   <button className="btn" onClick={() => navigate('settings')}>Ouvrir les paramètres</button>
                 )}

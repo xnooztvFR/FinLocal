@@ -63,6 +63,12 @@ export interface AppSettings {
   autoCheckUpdates: boolean;
   onboarded: boolean;
   displayName: string;
+  tourCompleted: boolean;
+}
+
+export interface DashboardDailyData {
+  transactions: TransactionRecord[];
+  habitCumulative: number[] | null;
 }
 
 export interface CategoryMonthlyCell {

@@ -62,7 +62,8 @@ public sealed record AppSettings(
     bool AiEnabled,
     bool AutoCheckUpdates,
     bool Onboarded,
-    string DisplayName)
+    string DisplayName,
+    bool TourCompleted = false)
 {
     public static AppSettings Default => new(
         Theme: "light",
@@ -73,8 +74,13 @@ public sealed record AppSettings(
         AiEnabled: true,
         AutoCheckUpdates: true,
         Onboarded: false,
-        DisplayName: "");
+        DisplayName: "",
+        TourCompleted: false);
 }
+
+public sealed record DashboardDailyData(
+    List<TransactionRecord> Transactions,
+    decimal[]? HabitCumulative);
 
 public sealed record CategoryMonthlyCell(
     decimal Total,

@@ -47,8 +47,17 @@ public sealed partial class FinLocalDatabase
         cmd.ExecuteNonQuery();
     }
 
+    private static readonly HashSet<string> AllowedTables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "categories", "transactions", "installment_plans", "transfer_rules",
+        "transfer_rule_items", "settings", "savings_goals", "recurring_items"
+    };
+
     private static bool ColumnExists(SqliteConnection conn, string table, string column)
     {
+        if (!AllowedTables.Contains(table))
+            throw new ArgumentException($"Table non autorisée : {table}", nameof(table));
+
         using var cmd = conn.CreateCommand();
         cmd.CommandText = $"PRAGMA table_info({table})";
         using var r = cmd.ExecuteReader();
@@ -111,9 +120,9 @@ public sealed partial class FinLocalDatabase
                 """;
             cmd.Parameters.AddWithValue("$id", goal.Id);
         }
-        cmd.Parameters.AddWithValue("$n", goal.Name.Trim());
-        cmd.Parameters.AddWithValue("$i", (goal.Icon ?? "").Trim());
-        cmd.Parameters.AddWithValue("$c", string.IsNullOrWhiteSpace(goal.Color) ? "#6366F1" : goal.Color);
+        cmd.Parameters.AddWithValue("$n", SanitizeText(goal.Name, 120));
+        cmd.Parameters.AddWithValue("$i", SanitizeText(goal.Icon, 16));
+        cmd.Parameters.AddWithValue("$c", SanitizeHexColor(goal.Color, "#6366F1"));
         cmd.Parameters.AddWithValue("$t", (double)Math.Round(goal.Target, 2));
         cmd.Parameters.AddWithValue("$s", (double)Math.Max(0, Math.Round(goal.Saved, 2)));
         cmd.Parameters.AddWithValue("$d", targetDate is null ? DBNull.Value : targetDate);
@@ -193,15 +202,28 @@ public sealed partial class FinLocalDatabase
         }
         else
         {
+            // Réinitialise last_generated si la planification (date de début / jour / mois / fréquence) change :
+            // l'empreinte unique rec:{id}:{date} garantit l'absence totale de doublon.
             cmd.CommandText = """
-                UPDATE recurring_items SET name = $n, category_id = $c, amount = $a, frequency = $f,
-                    day_of_month = $d, month_of_year = $m, start_date = $s, is_active = $act
+                UPDATE recurring_items
+                SET name = $n,
+                    category_id = $c,
+                    amount = $a,
+                    frequency = $f,
+                    day_of_month = $d,
+                    month_of_year = $m,
+                    start_date = $s,
+                    is_active = $act,
+                    last_generated = CASE
+                        WHEN start_date <> $s OR day_of_month <> $d OR month_of_year <> $m OR frequency <> $f THEN NULL
+                        ELSE last_generated
+                    END
                 WHERE id = $id;
                 SELECT $id;
                 """;
             cmd.Parameters.AddWithValue("$id", item.Id);
         }
-        cmd.Parameters.AddWithValue("$n", item.Name.Trim());
+        cmd.Parameters.AddWithValue("$n", SanitizeText(item.Name, 160));
         cmd.Parameters.AddWithValue("$c", item.CategoryId);
         cmd.Parameters.AddWithValue("$a", (double)Math.Round(item.Amount, 2));
         cmd.Parameters.AddWithValue("$f", freq);
@@ -258,9 +280,12 @@ public sealed partial class FinLocalDatabase
         if (items.Count == 0) return 0;
 
         var toInsert = new List<TransactionRecord>();
+        var updatedIds = new List<long>();
         foreach (var item in items)
         {
             if (!DateOnly.TryParseExact(item.StartDate, "yyyy-MM-dd", Inv, DateTimeStyles.None, out var start)) continue;
+            if (start > today) continue; // Ne pas avancer last_generated pour une récurrence future
+
             var from = start;
             if (item.LastGenerated is not null &&
                 DateOnly.TryParseExact(item.LastGenerated, "yyyy-MM-dd", Inv, DateTimeStyles.None, out var last) &&
@@ -282,15 +307,29 @@ public sealed partial class FinLocalDatabase
                     InstallmentPlanId: null,
                     ExternalHash: $"rec:{item.Id}:{d:yyyy-MM-dd}"));
             }
+            updatedIds.Add(item.Id);
         }
 
         var added = toInsert.Count > 0 ? AddTransactionsBatch(toInsert) : 0;
 
-        using var conn = Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "UPDATE recurring_items SET last_generated = $d WHERE is_active = 1";
-        cmd.Parameters.AddWithValue("$d", today.ToString("yyyy-MM-dd", Inv));
-        cmd.ExecuteNonQuery();
+        if (updatedIds.Count > 0)
+        {
+            using var conn = Open();
+            using var tx = conn.BeginTransaction();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "UPDATE recurring_items SET last_generated = $d WHERE id = $id";
+            var pD = cmd.Parameters.Add("$d", SqliteType.Text);
+            var pId = cmd.Parameters.Add("$id", SqliteType.Integer);
+            pD.Value = today.ToString("yyyy-MM-dd", Inv);
+            cmd.Prepare();
+            foreach (var id in updatedIds)
+            {
+                pId.Value = id;
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
         return added;
     }
 

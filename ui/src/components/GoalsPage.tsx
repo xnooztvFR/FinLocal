@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { callHost } from '../api';
 import { catIcon, categoryOptions, COLOR_CHOICES, EMOJI_CHOICES, sectionWash } from '../categories';
-import { currencySymbol, evalSimpleAmount, formatMoney, formatShortDate, MONTHS_LONG, toEditable, todayIso } from '../format';
+import { currencySymbol, evalSimpleAmount, formatMoney, formatShortDate, MONTHS_LONG, safeHexColor, toEditable, todayIso } from '../format';
 import { useApp } from '../store';
 import type { RecurringFrequency, RecurringItem, SavingsGoal, YearSnapshot } from '../types';
 import { Select } from './Select';
@@ -58,8 +58,9 @@ export function GoalsPage() {
           const left = Math.max(0, g.target - g.saved);
           const monthsLeft = g.targetDate ? monthsUntil(g.targetDate) : null;
           const perMonth = monthsLeft && monthsLeft > 0 ? left / monthsLeft : null;
+          const goalColor = safeHexColor(g.color, '#4F46E5');
           return (
-            <article key={g.id} className="goal num" style={{ background: `linear-gradient(150deg, ${g.color} 0%, color-mix(in srgb, ${g.color} 70%, #000) 100%)` }}>
+            <article key={g.id} className="goal num" style={{ background: `linear-gradient(150deg, ${goalColor} 0%, color-mix(in srgb, ${goalColor} 70%, #000) 100%)` }}>
               <div className="row" style={{ gap: 12 }}>
                 <span className="ico lg" style={{ background: 'rgba(255,255,255,0.18)' }}>{g.icon || '🎯'}</span>
                 <div className="grow">
@@ -105,7 +106,7 @@ export function GoalsPage() {
         </button>
       </div>
 
-      <section className="card">
+      <section className="card" data-tour="goals-recurring">
         <div className="row" style={{ gap: 14, marginBottom: 10, flexWrap: 'wrap' }}>
           <span className="ico" style={{ background: 'var(--accent-soft)' }}>🔁</span>
           <div className="grow">

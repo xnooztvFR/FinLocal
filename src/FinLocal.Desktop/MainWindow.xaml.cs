@@ -37,13 +37,20 @@ public partial class MainWindow : Window
         await WebView.EnsureCoreWebView2Async(env);
 
         var core = WebView.CoreWebView2;
+        var dev = IsDevMode();
         core.Settings.IsStatusBarEnabled = false;
-        core.Settings.AreDefaultContextMenusEnabled = IsDevMode();
-        core.Settings.AreDevToolsEnabled = IsDevMode();
+        core.Settings.AreDefaultContextMenusEnabled = dev;
+        core.Settings.AreDevToolsEnabled = dev;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = dev;
+        core.Settings.IsGeneralAutofillEnabled = false;
+        core.Settings.IsPasswordAutosaveEnabled = false;
+        core.Settings.IsSwipeNavigationEnabled = false;
 
+        core.NavigationStarting += OnNavigationStarting;
+        core.NewWindowRequested += OnNewWindowRequested;
         core.WebMessageReceived += OnWebMessageReceived;
 
-        if (IsDevMode())
+        if (dev)
         {
             core.Navigate("http://localhost:5175");
         }
@@ -70,15 +77,46 @@ public partial class MainWindow : Window
         }
     }
 
+    private static bool IsAllowedOrigin(string? uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri)) return false;
+        if (uri.StartsWith("https://finlocal.app/", StringComparison.OrdinalIgnoreCase)
+            || uri.Equals("https://finlocal.app", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return IsDevMode() && (
+            uri.StartsWith("http://localhost:5175/", StringComparison.OrdinalIgnoreCase)
+            || uri.Equals("http://localhost:5175", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (e.Uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return;
+        if (!IsAllowedOrigin(e.Uri))
+            e.Cancel = true;
+    }
+
+    private static void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        e.Handled = true;
+    }
+
     private static bool IsDevMode()
     {
+#if DEBUG
         var env = Environment.GetEnvironmentVariable("FINLOCAL_DEV");
         if (env == "1") return true;
         return Environment.GetCommandLineArgs().Any(a => a.Equals("--dev", StringComparison.OrdinalIgnoreCase));
+#else
+        return false;
+#endif
     }
 
     private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
+        if (!IsAllowedOrigin(e.Source))
+            return;
+
         string? reqId = null;
         try
         {
@@ -91,10 +129,33 @@ public partial class MainWindow : Window
             var result = await _bridge.DispatchAsync(method, param);
             PostResponse(reqId, result, null);
         }
-        catch (Exception ex)
+        catch (OperationCanceledException)
+        {
+            PostResponse(reqId, null, "Opération annulée.");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FileNotFoundException or ArgumentException)
         {
             PostResponse(reqId, null, ex.Message);
         }
+        catch (Exception ex)
+        {
+            LogUnexpectedError(ex);
+            PostResponse(reqId, null, "Une erreur interne est survenue. Consultez le journal local FinLocal si le problème persiste.");
+        }
+    }
+
+    private static void LogUnexpectedError(Exception ex)
+    {
+        try
+        {
+            var logDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "FinLocal", "logs");
+            Directory.CreateDirectory(logDir);
+            var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex.GetType().Name}: {ex.Message}{Environment.NewLine}";
+            File.AppendAllText(Path.Combine(logDir, "finlocal.log"), line);
+        }
+        catch { }
     }
 
     private void PostResponse(string? id, object? result, string? error)

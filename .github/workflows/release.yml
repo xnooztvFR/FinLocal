@@ -18,7 +18,7 @@ jobs:
   release-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Determine version
         id: ver
@@ -32,13 +32,13 @@ jobs:
           echo "version=$v" >> $env:GITHUB_OUTPUT
           echo "tag=v$v" >> $env:GITHUB_OUTPUT
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: ui/package-lock.json
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '9.0.x'
 
@@ -51,15 +51,16 @@ jobs:
       - name: Run Core tests
         run: dotnet test tests/FinLocal.Tests/FinLocal.Tests.csproj -c Release
 
-      - name: Publish Desktop (self-contained win-x64)
+      - name: Publish Desktop (self-contained win-x64, ReadyToRun)
         run: >
           dotnet publish src/FinLocal.Desktop/FinLocal.Desktop.csproj
           -c Release -r win-x64 --self-contained true
+          -p:PublishReadyToRun=true
           -p:Version=${{ steps.ver.outputs.version }}
           -o publish
 
       - name: Install Velopack CLI (vpk)
-        run: dotnet tool install -g vpk
+        run: dotnet tool install -g vpk --version 1.2.161
 
       - name: Pack Velopack installer & delta
         shell: pwsh
@@ -73,8 +74,16 @@ jobs:
             --icon src/FinLocal.Desktop/Assets/finlocal.ico `
             --outputDir Releases
 
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem Releases -File | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          } | Set-Content -Path Releases/SHA256SUMS.txt -Encoding UTF8
+
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: FinLocal ${{ steps.ver.outputs.tag }}

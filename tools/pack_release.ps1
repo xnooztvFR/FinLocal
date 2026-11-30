@@ -20,11 +20,12 @@ $pubDir = Join-Path $root "publish"
 if (Test-Path $pubDir) { Remove-Item -Recurse -Force $pubDir }
 dotnet publish (Join-Path $root "src\FinLocal.Desktop\FinLocal.Desktop.csproj") `
     -c Release -r win-x64 --self-contained true `
+    -p:PublishReadyToRun=true `
     -p:Version=$ver -o $pubDir
 
 Write-Host "4/4 Packaging Velopack..." -ForegroundColor Cyan
 if (-not (Get-Command vpk -ErrorAction SilentlyContinue)) {
-    dotnet tool install -g vpk
+    dotnet tool install -g vpk --version 1.2.161
 }
 $outDir = Join-Path $root "Releases"
 $iconPath = Join-Path $root "src\FinLocal.Desktop\Assets\finlocal.ico"

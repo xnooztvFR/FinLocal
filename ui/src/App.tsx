@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { callHost } from './api';
 import { normalizeCurrency } from './format';
@@ -14,17 +14,19 @@ import {
 } from './store';
 import type { AppSettings, BootstrapPayload, OllamaStatus, RecurringItem, SavingsGoal, UpdateCheckResult, YearSnapshot } from './types';
 import { NAV, Rail } from './components/Rail';
-import { GoalsPage } from './components/GoalsPage';
 import { anyModalOpen, isTyping, Modal } from './components/ui';
 import { DashboardPage } from './components/DashboardPage';
-import { YearPage } from './components/YearPage';
-import { OperationsPage } from './components/OperationsPage';
-import { RulesPage } from './components/RulesPage';
-import { AnalysisPage } from './components/AnalysisPage';
-import { SettingsPage } from './components/SettingsPage';
 import { QuickAddModal } from './components/QuickAddModal';
 import { OnboardingModal } from './components/OnboardingModal';
 import { UpdateModal } from './components/UpdateModal';
+
+const YearPage = lazy(() => import('./components/YearPage').then((m) => ({ default: m.YearPage })));
+const OperationsPage = lazy(() => import('./components/OperationsPage').then((m) => ({ default: m.OperationsPage })));
+const GoalsPage = lazy(() => import('./components/GoalsPage').then((m) => ({ default: m.GoalsPage })));
+const RulesPage = lazy(() => import('./components/RulesPage').then((m) => ({ default: m.RulesPage })));
+const AnalysisPage = lazy(() => import('./components/AnalysisPage').then((m) => ({ default: m.AnalysisPage })));
+const SettingsPage = lazy(() => import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const GuidedTour = lazy(() => import('./components/GuidedTour').then((m) => ({ default: m.GuidedTour })));
 
 interface ToastItem extends ToastOptions {
   id: number;
@@ -49,6 +51,7 @@ export function App() {
   const [fatal, setFatal] = useState<string | null>(null);
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
   const [recurring, setRecurring] = useState<RecurringItem[]>([]);
+  const [tourOpen, setTourOpen] = useState(false);
   const toastSeq = useRef(0);
   const settingsRef = useRef<AppSettings | null>(null);
   settingsRef.current = settings;
@@ -89,9 +92,9 @@ export function App() {
 
   const applyTheme = (theme: string) => document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
 
-  const refreshOllama = useCallback(async () => {
+  const refreshOllama = useCallback(async (force = false) => {
     try {
-      setOllama(await callHost<OllamaStatus>('ai.status'));
+      setOllama(await callHost<OllamaStatus>('ai.status', force ? { force: true } : {}));
     } catch {
       setOllama(null);
     }
@@ -116,6 +119,14 @@ export function App() {
     [toast]
   );
 
+  const refreshGoals = useCallback(async () => {
+    try {
+      setGoals(await callHost<SavingsGoal[]>('goals.list'));
+    } catch {
+      /* hôte indisponible */
+    }
+  }, []);
+
   const refreshRecurring = useCallback(async () => {
     try {
       setRecurring(await callHost<RecurringItem[]>('recurring.list'));
@@ -124,11 +135,16 @@ export function App() {
     }
   }, []);
 
+  const startTour = useCallback(() => {
+    setPage('dashboard');
+    setTourOpen(true);
+  }, []);
+
   useEffect(() => {
     (async () => {
       try {
         const b = await callHost<BootstrapPayload>('app.bootstrap');
-        callHost<SavingsGoal[]>('goals.list').then(setGoals).catch(() => undefined);
+        refreshGoals();
         refreshRecurring();
         if (b.recurringGenerated && b.recurringGenerated > 0)
           window.setTimeout(() => toast(`${b.recurringGenerated} opération(s) récurrente(s) ajoutée(s) automatiquement.`, { kind: 'info' }), 600);
@@ -146,7 +162,7 @@ export function App() {
     })();
     const timer = window.setInterval(() => checkUpdates(true), UPDATE_RECHECK_MS);
     return () => window.clearInterval(timer);
-  }, [refreshOllama, checkUpdates, refreshRecurring, toast]);
+  }, [refreshOllama, checkUpdates, refreshGoals, refreshRecurring, toast]);
 
   const saveSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
@@ -238,6 +254,9 @@ export function App() {
         setSnapshot(snap);
         applyTheme(s.theme);
         setMonth(pickSmartMonth(snap));
+        // BUG-01 : recharger aussi objectifs et récurrences après restore/démo/reset
+        refreshGoals();
+        refreshRecurring();
       },
       navigate,
       navState,
@@ -253,9 +272,10 @@ export function App() {
       setGoals,
       recurring,
       refreshRecurring,
+      startTour,
       run,
     };
-  }, [boot, settings, snapshot, month, changeYear, saveSettings, navigate, navState, toast, confirm, ollama, refreshOllama, updateInfo, checkUpdates, run, goals, recurring, refreshRecurring]);
+  }, [boot, settings, snapshot, month, changeYear, saveSettings, navigate, navState, toast, confirm, ollama, refreshOllama, updateInfo, checkUpdates, run, goals, recurring, refreshGoals, refreshRecurring, startTour]);
 
   const overBudgetCount = useMemo(() => {
     if (!snapshot) return 0;
@@ -283,25 +303,35 @@ export function App() {
   }
 
   const showUpdate = Boolean(updateInfo?.updateAvailable && updateInfo.isInstalled && !updateDismissed);
+  const showAutoTour = Boolean(settings?.onboarded && !settings?.tourCompleted && !showUpdate);
+  const showTour = tourOpen || showAutoTour;
 
   return (
     <AppContext.Provider value={ctx}>
       <div className="shell">
         <Rail page={page} alerts={overBudgetCount} />
         <div className="main">
-          {page === 'dashboard' && <DashboardPage />}
-          {page === 'year' && <YearPage />}
-          {page === 'operations' && <OperationsPage />}
-          {page === 'goals' && <GoalsPage />}
-          {page === 'rules' && <RulesPage />}
-          {page === 'analysis' && <AnalysisPage />}
-          {page === 'settings' && <SettingsPage />}
+          <Suspense fallback={<div className="empty" style={{ height: '100%' }}>Chargement…</div>}>
+            {page === 'dashboard' && <DashboardPage />}
+            {page === 'year' && <YearPage />}
+            {page === 'operations' && <OperationsPage />}
+            {page === 'goals' && <GoalsPage />}
+            {page === 'rules' && <RulesPage />}
+            {page === 'analysis' && <AnalysisPage />}
+            {page === 'settings' && <SettingsPage />}
+          </Suspense>
         </div>
       </div>
 
       {quickAdd && <QuickAddModal prefill={quickAdd} onClose={() => setQuickAdd(null)} />}
 
       {!settings!.onboarded && <OnboardingModal />}
+
+      {showTour && (
+        <Suspense fallback={null}>
+          <GuidedTour onClose={() => setTourOpen(false)} />
+        </Suspense>
+      )}
 
       {confirmState && (
         <Modal

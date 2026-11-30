@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { Check, FileText, Upload } from 'lucide-react';
 import { callHost } from '../api';
 import { formatMoney, formatShortDate } from '../format';
 import { useApp } from '../store';
-import type { CategoryRecord, CsvPreviewRow, YearSnapshot } from '../types';
+import type { CsvPreviewRow, YearSnapshot } from '../types';
 import { Modal } from './ui';
 import { Select } from './Select';
 import { categoryOptions } from '../categories';
@@ -34,12 +34,15 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
   const [fileName, setFileName] = useState('');
   const [rows, setRows] = useState<Row[]>([]);
   const [tab, setTab] = useState<Tab>('new');
+  const [visibleLimit, setVisibleLimit] = useState(60);
   const [busy, setBusy] = useState(false);
   const [added, setAdded] = useState(0);
 
   const cats = useMemo(() => snapshot.categories.filter((c) => !c.isArchived), [snapshot.categories]);
-  const incomeCats = cats.filter((c) => c.section === 'income');
-  const expenseCats = cats.filter((c) => c.section !== 'income');
+  const incomeCats = useMemo(() => cats.filter((c) => c.section === 'income'), [cats]);
+  const expenseCats = useMemo(() => cats.filter((c) => c.section !== 'income'), [cats]);
+  const incomeOptions = useMemo(() => categoryOptions(incomeCats), [incomeCats]);
+  const expenseOptions = useMemo(() => categoryOptions(expenseCats), [expenseCats]);
 
   async function pick() {
     setBusy(true);
@@ -63,33 +66,42 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
       }))
     );
     setTab('new');
+    setVisibleLimit(60);
     setStep(2);
   }
 
-  const fresh = rows.filter((r) => !r.isDuplicate);
-  const dups = rows.filter((r) => r.isDuplicate);
-  const todo = fresh.filter((r) => r.include && !r.categoryId);
-  const ready = fresh.filter((r) => r.include && r.categoryId > 0);
-  const visible = tab === 'new' ? fresh : tab === 'todo' ? fresh.filter((r) => !r.categoryId) : dups;
+  const fresh = useMemo(() => rows.filter((r) => !r.isDuplicate), [rows]);
+  const dups = useMemo(() => rows.filter((r) => r.isDuplicate), [rows]);
+  const todo = useMemo(() => fresh.filter((r) => r.include && !r.categoryId), [fresh]);
+  const ready = useMemo(() => fresh.filter((r) => r.include && r.categoryId > 0), [fresh]);
+  const visible = useMemo(() => (tab === 'new' ? fresh : tab === 'todo' ? fresh.filter((r) => !r.categoryId) : dups), [tab, fresh, dups]);
+  const renderedRows = useMemo(() => visible.slice(0, visibleLimit), [visible, visibleLimit]);
 
-  function setCategory(key: string, categoryId: number) {
-    setRows((prev) => {
-      const target = prev.find((r) => r.key === key);
-      if (!target) return prev;
-      const k = labelKey(target.label);
-      let alsoApplied = 0;
-      const next = prev.map((r) => {
-        if (r.key === key) return { ...r, categoryId };
-        if (!r.isDuplicate && !r.categoryId && r.isIncome === target.isIncome && k && labelKey(r.label) === k) {
-          alsoApplied++;
-          return { ...r, categoryId };
-        }
-        return r;
+  const setCategory = useCallback(
+    (key: string, categoryId: number) => {
+      setRows((prev) => {
+        const target = prev.find((r) => r.key === key);
+        if (!target) return prev;
+        const k = labelKey(target.label);
+        let alsoApplied = 0;
+        const next = prev.map((r) => {
+          if (r.key === key) return { ...r, categoryId };
+          if (!r.isDuplicate && !r.categoryId && r.isIncome === target.isIncome && k && labelKey(r.label) === k) {
+            alsoApplied++;
+            return { ...r, categoryId };
+          }
+          return r;
+        });
+        if (alsoApplied > 0) toast(`Catégorie appliquée aussi à ${alsoApplied} opération(s) au libellé proche.`, { kind: 'info' });
+        return next;
       });
-      if (alsoApplied > 0) toast(`Catégorie appliquée aussi à ${alsoApplied} opération(s) au libellé proche.`, { kind: 'info' });
-      return next;
-    });
-  }
+    },
+    [toast]
+  );
+
+  const toggleInclude = useCallback((key: string, checked: boolean) => {
+    setRows((p) => p.map((x) => (x.key === key ? { ...x, include: checked } : x)));
+  }, []);
 
   async function commit() {
     setBusy(true);
@@ -176,18 +188,26 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
           </div>
 
           <div className="tabs" role="tablist" aria-label="Filtrer">
-            <button role="tab" aria-selected={tab === 'new'} onClick={() => setTab('new')}>Nouvelles {fresh.length}</button>
+            <button role="tab" aria-selected={tab === 'new'} onClick={() => { setTab('new'); setVisibleLimit(60); }}>Nouvelles {fresh.length}</button>
             {todo.length > 0 && (
-              <button role="tab" className="warn" aria-selected={tab === 'todo'} onClick={() => setTab('todo')}>
+              <button role="tab" className="warn" aria-selected={tab === 'todo'} onClick={() => { setTab('todo'); setVisibleLimit(60); }}>
                 Sans catégorie {todo.length}
               </button>
             )}
             {dups.length > 0 && (
-              <button role="tab" aria-selected={tab === 'dup'} onClick={() => setTab('dup')}>Déjà importées {dups.length}</button>
+              <button role="tab" aria-selected={tab === 'dup'} onClick={() => { setTab('dup'); setVisibleLimit(60); }}>Déjà importées {dups.length}</button>
             )}
           </div>
 
-          <div style={{ maxHeight: '44vh', overflow: 'auto', margin: '0 -4px', padding: '0 4px' }}>
+          <div
+            style={{ maxHeight: '44vh', overflow: 'auto', margin: '0 -4px', padding: '0 4px' }}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              if (visibleLimit < visible.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 180) {
+                setVisibleLimit((lim) => Math.min(visible.length, lim + 60));
+              }
+            }}
+          >
             <table className="data-table">
               <thead>
                 <tr>
@@ -199,42 +219,25 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
                 </tr>
               </thead>
               <tbody>
-                {visible.map((r) => (
-                  <tr key={r.key} className={r.isDuplicate || !r.include ? 'dup' : ''}>
-                    <td>
-                      {!r.isDuplicate && (
-                        <input
-                          type="checkbox"
-                          checked={r.include}
-                          aria-label={`Inclure ${r.label}`}
-                          onChange={(e) => setRows((p) => p.map((x) => (x.key === r.key ? { ...x, include: e.target.checked } : x)))}
-                          style={{ width: 18, height: 18, accentColor: 'var(--accent)' }}
-                        />
-                      )}
-                    </td>
-                    <td className="muted">{formatShortDate(r.date)}</td>
-                    <td style={{ fontWeight: 500, maxWidth: 320, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.label}>
-                      {r.label}
-                    </td>
-                    <td>
-                      {r.isDuplicate ? (
-                        <span className="faint" style={{ fontSize: 14 }}>Déjà importée</span>
-                      ) : (
-                        <CategorySelect
-                          value={r.categoryId}
-                          options={r.isIncome ? incomeCats : expenseCats}
-                          onChange={(id) => setCategory(r.key, id)}
-                          label={`Catégorie pour ${r.label}`}
-                        />
-                      )}
-                    </td>
-                    <td className="r" style={{ fontWeight: 600, color: r.isIncome ? 'var(--pos)' : undefined }}>
-                      {formatMoney(r.isIncome ? Math.abs(r.amount) : -Math.abs(r.amount), currency, { sign: 'always' })}
-                    </td>
-                  </tr>
+                {renderedRows.map((r) => (
+                  <CsvTableRow
+                    key={r.key}
+                    row={r}
+                    currency={currency}
+                    options={r.isIncome ? incomeOptions : expenseOptions}
+                    onToggle={toggleInclude}
+                    onCategory={setCategory}
+                  />
                 ))}
               </tbody>
             </table>
+            {visibleLimit < visible.length && (
+              <div style={{ padding: '12px 0', textAlign: 'center' }}>
+                <button className="btn btn-sm" onClick={() => setVisibleLimit((lim) => Math.min(visible.length, lim + 80))}>
+                  Afficher plus ({visible.length - visibleLimit} restante{visible.length - visibleLimit > 1 ? 's' : ''})
+                </button>
+              </div>
+            )}
             {visible.length === 0 && <div className="empty">Rien à afficher ici.</div>}
           </div>
         </>
@@ -255,18 +258,56 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function CategorySelect({ value, options, onChange, label }: { value: number; options: CategoryRecord[]; onChange: (id: number) => void; label: string }) {
+const CsvTableRow = memo(function CsvTableRow({
+  row: r,
+  currency,
+  options,
+  onToggle,
+  onCategory,
+}: {
+  row: Row;
+  currency: string;
+  options: ReturnType<typeof categoryOptions>;
+  onToggle: (key: string, checked: boolean) => void;
+  onCategory: (key: string, id: number) => void;
+}) {
   return (
-    <Select<number>
-      ariaLabel={label}
-      value={value}
-      onChange={onChange}
-      size="sm"
-      variant="ghost"
-      attention={!value}
-      placeholder="À choisir"
-      searchable
-      options={categoryOptions(options)}
-    />
+    <tr className={r.isDuplicate || !r.include ? 'dup' : ''}>
+      <td>
+        {!r.isDuplicate && (
+          <input
+            type="checkbox"
+            checked={r.include}
+            aria-label={`Inclure ${r.label}`}
+            onChange={(e) => onToggle(r.key, e.target.checked)}
+            style={{ width: 18, height: 18, accentColor: 'var(--accent)' }}
+          />
+        )}
+      </td>
+      <td className="muted">{formatShortDate(r.date)}</td>
+      <td style={{ fontWeight: 500, maxWidth: 320, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.label}>
+        {r.label}
+      </td>
+      <td>
+        {r.isDuplicate ? (
+          <span className="faint" style={{ fontSize: 14 }}>Déjà importée</span>
+        ) : (
+          <Select<number>
+            ariaLabel={`Catégorie pour ${r.label}`}
+            value={r.categoryId}
+            onChange={(id) => onCategory(r.key, id)}
+            size="sm"
+            variant="ghost"
+            attention={!r.categoryId}
+            placeholder="À choisir"
+            searchable
+            options={options}
+          />
+        )}
+      </td>
+      <td className="r" style={{ fontWeight: 600, color: r.isIncome ? 'var(--pos)' : undefined }}>
+        {formatMoney(r.isIncome ? Math.abs(r.amount) : -Math.abs(r.amount), currency, { sign: 'always' })}
+      </td>
+    </tr>
   );
-}
+});

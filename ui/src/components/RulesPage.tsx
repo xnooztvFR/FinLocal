@@ -64,7 +64,7 @@ export function RulesPage() {
       </header>
 
       {/* Virements calculés */}
-      <section className="stack" style={{ gap: 12 }}>
+      <section className="stack" data-tour="rules-section" style={{ gap: 12 }}>
         <div className="row" style={{ alignItems: 'flex-end', gap: 16 }}>
           <div className="grow">
             <h2 className="section-title">Virements calculés</h2>

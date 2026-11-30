@@ -33,8 +33,13 @@ export function OperationsPage() {
   const [showBase, setShowBase] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(120);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setVisibleLimit(120);
+  }, [year, month, query, kind, catFilter, showBase]);
 
   // Navigation entrante (depuis la synthèse, l’année…)
   useEffect(() => {
@@ -79,48 +84,55 @@ export function OperationsPage() {
       .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
   }, [list, query, kind, catFilter, showBase, catById]);
 
+  const visibleFiltered = useMemo(() => filtered.slice(0, visibleLimit), [filtered, visibleLimit]);
   const groups = useMemo(() => {
     const map = new Map<string, TransactionRecord[]>();
-    for (const t of filtered) {
+    for (const t of visibleFiltered) {
       const k = t.date.slice(0, 10);
       if (!map.has(k)) map.set(k, []);
       map.get(k)!.push(t);
     }
     return [...map.entries()];
-  }, [filtered]);
+  }, [visibleFiltered]);
 
   const signed = useCallback((t: TransactionRecord) => (catById.get(t.categoryId)?.section === 'income' ? t.amount : -t.amount), [catById]);
   const spent = filtered.reduce((s, t) => s + (signed(t) < 0 ? -signed(t) : 0), 0);
   const received = filtered.reduce((s, t) => s + (signed(t) > 0 ? signed(t) : 0), 0);
   const selected = list.find((t) => t.id === selectedId) ?? null;
 
+  /* PERF-04 : refs pour n'attacher le listener keydown qu'une seule fois (évite le détachement à chaque frappe) */
+  const keyStateRef = useRef({ filtered, selectedId, selected, remove: (_t: TransactionRecord) => {} });
+  keyStateRef.current = { filtered, selectedId, selected, remove };
+
   /* Clavier : / ou Ctrl+F pour chercher, ↑↓ pour parcourir, Suppr pour supprimer */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('.overlay')) return;
+      if (document.querySelector('.overlay, .tour-layer')) return;
       if ((e.ctrlKey && e.key.toLowerCase() === 'f') || (e.key === '/' && !isTyping())) {
         e.preventDefault();
         searchRef.current?.focus();
         return;
       }
       if (isTyping()) return;
+      const st = keyStateRef.current;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        if (!filtered.length) return;
+        if (!st.filtered.length) return;
         e.preventDefault();
-        const idx = filtered.findIndex((t) => t.id === selectedId);
-        const next = e.key === 'ArrowDown' ? Math.min(filtered.length - 1, idx + 1) : Math.max(0, idx - 1);
-        setSelectedId(filtered[next].id);
-        listRef.current?.querySelector(`[data-id="${filtered[next].id}"]`)?.scrollIntoView({ block: 'nearest' });
-      } else if (e.key === 'Delete' && selected && !selected.isMonthlyBase) {
+        const idx = st.filtered.findIndex((t) => t.id === st.selectedId);
+        const next = e.key === 'ArrowDown' ? Math.min(st.filtered.length - 1, idx + 1) : Math.max(0, idx - 1);
+        setVisibleLimit((lim) => (next + 20 > lim ? next + 80 : lim));
+        setSelectedId(st.filtered[next].id);
+        listRef.current?.querySelector(`[data-id="${st.filtered[next].id}"]`)?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Delete' && st.selected && !st.selected.isMonthlyBase) {
         e.preventDefault();
-        remove(selected);
+        st.remove(st.selected);
       } else if (e.key === 'Escape') {
         setSelectedId(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   async function remove(t: TransactionRecord) {
     const snap = await run(() => callHost<YearSnapshot>('transactions.delete', { id: t.id, year }), 'Suppression');
@@ -155,7 +167,7 @@ export function OperationsPage() {
         <div className="grow">
           <MonthHeader kicker={`${list.filter((t) => !t.isMonthlyBase).length} opérations ce mois-ci`} />
         </div>
-        <button className="btn btn-primary" onClick={() => setImportOpen(true)}>
+        <button className="btn btn-primary" data-tour="ops-import" onClick={() => setImportOpen(true)}>
           <Upload size={16} /> Importer un relevé
         </button>
       </header>
@@ -208,7 +220,16 @@ export function OperationsPage() {
               Afficher les montants libres du tableau
             </label>
           </div>
-          <div className="ops-scroll" ref={listRef}>
+          <div
+            className="ops-scroll"
+            ref={listRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              if (visibleLimit < filtered.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+                setVisibleLimit((lim) => Math.min(filtered.length, lim + 100));
+              }
+            }}
+          >
             {!loading && groups.length === 0 && (
               <div className="empty" style={{ paddingTop: 60 }}>
                 <strong>{query || catFilter || kind !== 'all' ? 'Aucune opération ne correspond' : `Aucune opération en ${MONTHS_LONG[month - 1]}`}</strong>
@@ -267,6 +288,13 @@ export function OperationsPage() {
                 </div>
               );
             })}
+            {visibleLimit < filtered.length && (
+              <div style={{ padding: '14px 16px', textAlign: 'center' }}>
+                <button className="btn btn-sm" onClick={() => setVisibleLimit((lim) => Math.min(filtered.length, lim + 150))}>
+                  Afficher plus ({filtered.length - visibleLimit} restante{filtered.length - visibleLimit > 1 ? 's' : ''})
+                </button>
+              </div>
+            )}
           </div>
         </section>
 

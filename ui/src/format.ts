@@ -4,6 +4,12 @@ export const MONTHS_SHORT = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', '
 export const MONTHS_LONG = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 export const capitalize = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
+/** Valide une couleur hexadécimale (#RRGGBB) avant insertion dans un style inline (anti-CSS injection). */
+export function safeHexColor(color: string | null | undefined, fallback = '#4F46E5'): string {
+  const c = (color ?? '').trim();
+  return /^#[0-9A-Fa-f]{6}$/.test(c) ? c : fallback;
+}
+
 /* ───────────── Devises ───────────── */
 
 export interface CurrencyDef {

@@ -22,7 +22,6 @@ export function YearPage() {
   const { snapshot, year, month, setMonth, currency, changeYear, setSnapshot, toast, run, confirm, navigate, replaceAll } = app;
   const [view, setView] = useState<View>(() => (localStorage.getItem('fl.yearView') as View) || 'category');
   const [editing, setEditing] = useState<Editing | null>(null);
-  const [draft, setDraft] = useState('');
   const [catModal, setCatModal] = useState<CategoryRecord | null>(null);
 
   useEffect(() => {
@@ -49,7 +48,10 @@ export function YearPage() {
   const sumTo = (vals: number[]) => vals.slice(0, span).reduce((a, b) => a + b, 0);
   const prevHas = prevSnap ? prevSnap.months.some((m) => m.totalIncome || m.totalFixed || m.totalVariable) : false;
   const pctDelta = (cur: number, prev: number) => (prev > 0 ? Math.round(((cur - prev) / prev) * 100) : null);
-  const prevRowTotals = new Map(prevSnap?.rows.map((r) => [r.category.id, sumTo(r.months.map((c) => c.total))]) ?? []);
+  const prevRowTotals = useMemo(
+    () => new Map(prevSnap?.rows.map((r) => [r.category.id, r.months.slice(0, span).reduce((a, c) => a + c.total, 0)]) ?? []),
+    [prevSnap, span]
+  );
   const activeCount = activeMonthCount(snapshot.months, last);
 
   const sections = useMemo(
@@ -67,14 +69,13 @@ export function YearPage() {
 
   function startEdit(row: CategoryYearRow, mo: number) {
     setEditing({ catId: row.category.id, month: mo });
-    setDraft(toEditable(row.months[mo - 1].total));
   }
 
-  async function commit(next?: 'down' | 'right' | 'up') {
+  async function commit(rawDraft: string, next?: 'down' | 'right' | 'up') {
     if (!editing) return;
     const row = snapshot.rows.find((r) => r.category.id === editing.catId);
     if (!row) return setEditing(null);
-    const value = draft.trim() === '' ? 0 : evalSimpleAmount(draft);
+    const value = rawDraft.trim() === '' ? 0 : evalSimpleAmount(rawDraft);
     if (value === null) {
       toast('Montant illisible. Exemples acceptés : 42,50 ou 30+12,5', { kind: 'error' });
       return;
@@ -103,18 +104,14 @@ export function YearPage() {
   function moveEditor(from: Editing, dir?: 'down' | 'right' | 'up') {
     if (!dir) return setEditing(null);
     if (dir === 'right' && view === 'grid' && from.month < 12) {
-      const row = snapshot.rows.find((r) => r.category.id === from.catId)!;
       setEditing({ catId: from.catId, month: from.month + 1 });
-      setDraft(toEditable(row.months[from.month].total));
       return;
     }
     const idx = editableOrder.indexOf(from.catId);
     const nextIdx = dir === 'up' ? idx - 1 : idx + 1;
     const nextId = editableOrder[nextIdx];
     if (nextId === undefined) return setEditing(null);
-    const nextRow = snapshot.rows.find((r) => r.category.id === nextId)!;
     setEditing({ catId: nextId, month: from.month });
-    setDraft(toEditable(nextRow.months[from.month - 1].total));
   }
 
   async function copyPrevMonth() {
@@ -136,7 +133,7 @@ export function YearPage() {
   }
 
   async function importExcel() {
-    const res = await run(() => callHost<ExcelImportResult>('excel.pickAndImport', { filePath: null, year, replace: false }), 'Import Excel');
+    const res = await run(() => callHost<ExcelImportResult>('excel.pickAndImport', { useDesktopBudget: false, year, replace: false }), 'Import Excel');
     if (!res || res.cancelled || !res.settings || !res.snapshot) return;
     replaceAll(res.settings, res.snapshot);
     const s = res.summary;
@@ -243,6 +240,7 @@ export function YearPage() {
         })()}
       </div>
 
+      <div data-tour="year-board" className="stack" style={{ gap: 20 }}>
       {view === 'category' ? (
         <>
           {sections.map((sec) => (
@@ -278,8 +276,6 @@ export function YearPage() {
                   last={last}
                   activeCount={activeCount}
                   editing={editing?.catId === row.category.id && editing.month === month}
-                  draft={draft}
-                  setDraft={setDraft}
                   onEdit={() => startEdit(row, month)}
                   onCommit={commit}
                   onCancel={() => setEditing(null)}
@@ -353,14 +349,13 @@ export function YearPage() {
           sections={sections}
           month={month}
           editing={editing}
-          draft={draft}
-          setDraft={setDraft}
           onEdit={startEdit}
           onCommit={commit}
           onCancel={() => setEditing(null)}
           onPickMonth={setMonth}
         />
       )}
+      </div>
 
       {catModal && <CategoryModal initial={catModal} onClose={() => setCatModal(null)} />}
     </div>
@@ -406,10 +401,8 @@ interface RowProps {
   last: number;
   activeCount: number;
   editing: boolean;
-  draft: string;
-  setDraft: (v: string) => void;
   onEdit: () => void;
-  onCommit: (next?: 'down' | 'right' | 'up') => void;
+  onCommit: (draft: string, next?: 'down' | 'right' | 'up') => void;
   onCancel: () => void;
   onPickMonth: (m: number) => void;
   onOpenCategory: () => void;
@@ -417,7 +410,7 @@ interface RowProps {
   delta: number | null;
 }
 
-function CategoryRow({ row, month, last, activeCount, editing, draft, setDraft, onEdit, onCommit, onCancel, onPickMonth, onOpenCategory, onSeeOps, delta }: RowProps) {
+function CategoryRow({ row, month, last, activeCount, editing, onEdit, onCommit, onCancel, onPickMonth, onOpenCategory, onSeeOps, delta }: RowProps) {
   const { currency } = useApp();
   const cell = row.months[month - 1];
   const max = Math.max(1, ...row.months.map((c) => Math.abs(c.total)));
@@ -434,10 +427,9 @@ function CategoryRow({ row, month, last, activeCount, editing, draft, setDraft, 
       <div style={{ position: 'relative', display: 'flex', justifyContent: 'flex-end' }}>
         {editing ? (
           <CellEditor
+            key={`${row.category.id}-${month}`}
             row={row}
             month={month}
-            draft={draft}
-            setDraft={setDraft}
             onCommit={onCommit}
             onCancel={onCancel}
             onSeeOps={onSeeOps}
@@ -472,11 +464,10 @@ function CategoryRow({ row, month, last, activeCount, editing, draft, setDraft, 
   );
 }
 
+/** PERF-04 : draft est désormais local dans CellEditor, évitant de re-render toute la grille à chaque touche. */
 function CellEditor({
   row,
   month,
-  draft,
-  setDraft,
   onCommit,
   onCancel,
   onSeeOps,
@@ -484,23 +475,24 @@ function CellEditor({
 }: {
   row: CategoryYearRow;
   month: number;
-  draft: string;
-  setDraft: (v: string) => void;
-  onCommit: (next?: 'down' | 'right' | 'up') => void;
+  onCommit: (draft: string, next?: 'down' | 'right' | 'up') => void;
   onCancel: () => void;
   onSeeOps?: () => void;
   compact?: boolean;
 }) {
   const { year, currency } = useApp();
+  const cell = row.months[month - 1];
+  const [draft, setDraft] = useState(() => toEditable(cell.total));
   const ref = useRef<HTMLInputElement>(null);
   const [dated, setDated] = useState<{ count: number; sum: number } | null>(null);
-  const cell = row.months[month - 1];
   const committed = useRef(false);
 
   useEffect(() => {
+    setDraft(toEditable(cell.total));
+    committed.current = false;
     ref.current?.focus();
     ref.current?.select();
-  }, [row.category.id, month]);
+  }, [row.category.id, month, cell.total]);
 
   useEffect(() => {
     setDated(null);
@@ -534,11 +526,11 @@ function CellEditor({
           if (e.key === 'Enter') {
             e.preventDefault();
             committed.current = true;
-            onCommit(e.shiftKey ? 'up' : 'down');
+            onCommit(draft, e.shiftKey ? 'up' : 'down');
           } else if (e.key === 'Tab') {
             e.preventDefault();
             committed.current = true;
-            onCommit(compact ? 'right' : e.shiftKey ? 'up' : 'down');
+            onCommit(draft, compact ? 'right' : e.shiftKey ? 'up' : 'down');
           } else if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
@@ -549,7 +541,7 @@ function CellEditor({
         onBlur={(e) => {
           if (committed.current) return;
           if ((e.relatedTarget as HTMLElement | null)?.closest('.popover')) return;
-          onCommit();
+          onCommit(draft);
         }}
       />
       {(dated || showCalc) && (
@@ -580,7 +572,7 @@ function CellEditor({
                     Voir les opérations
                   </button>
                 )}
-                <button className="pbtn solid" onMouseDown={(e) => e.preventDefault()} onClick={() => { committed.current = true; onCommit(); }}>
+                <button className="pbtn solid" onMouseDown={(e) => e.preventDefault()} onClick={() => { committed.current = true; onCommit(draft); }}>
                   Valider
                 </button>
               </div>
@@ -597,8 +589,6 @@ function FullGrid({
   sections,
   month,
   editing,
-  draft,
-  setDraft,
   onEdit,
   onCommit,
   onCancel,
@@ -607,10 +597,8 @@ function FullGrid({
   sections: { section: CategorySection; rows: CategoryYearRow[]; monthTotals: number[]; total: number }[];
   month: number;
   editing: Editing | null;
-  draft: string;
-  setDraft: (v: string) => void;
   onEdit: (row: CategoryYearRow, mo: number) => void;
-  onCommit: (next?: 'down' | 'right' | 'up') => void;
+  onCommit: (draft: string, next?: 'down' | 'right' | 'up') => void;
   onCancel: () => void;
   onPickMonth: (m: number) => void;
 }) {
@@ -652,7 +640,7 @@ function FullGrid({
                     return (
                       <td key={i} className={i + 1 === month ? 'cur' : ''} style={{ position: 'relative' }}>
                         {isEd ? (
-                          <CellEditor row={row} month={i + 1} draft={draft} setDraft={setDraft} onCommit={onCommit} onCancel={onCancel} compact />
+                          <CellEditor key={`${row.category.id}-${i + 1}`} row={row} month={i + 1} onCommit={onCommit} onCancel={onCancel} compact />
                         ) : (
                           <button className="gcell" onClick={() => onEdit(row, i + 1)} style={c.total === 0 ? { color: 'var(--ink-3)' } : undefined}>
                             {fmt(c.total)}

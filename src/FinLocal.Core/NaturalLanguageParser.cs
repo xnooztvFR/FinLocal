@@ -52,6 +52,9 @@ public static partial class NaturalLanguageParser
         // 1. Extract date hints first and remove matched date span so date digits are never mistaken for amounts
         var date = now;
         var textWithoutDate = raw;
+        var daysAgoMatch = DaysAgoRegex().Match(raw);
+        var weekdayMatch = WeekdayRegex().Match(raw);
+
         if (norm.Contains("avant-hier") || norm.Contains("avant hier"))
         {
             date = now.AddDays(-2);
@@ -63,6 +66,20 @@ public static partial class NaturalLanguageParser
         else if (norm.Contains("demain"))
         {
             date = now.AddDays(1);
+        }
+        else if (daysAgoMatch.Success && int.TryParse(daysAgoMatch.Groups[1].Value, CultureInfo.InvariantCulture, out var nDays) && nDays is >= 1 and <= 365)
+        {
+            date = now.AddDays(-nDays);
+            textWithoutDate = raw.Remove(daysAgoMatch.Index, daysAgoMatch.Length);
+        }
+        else if (weekdayMatch.Success && TryMapWeekday(weekdayMatch.Groups[1].Value, out var targetDow))
+        {
+            var delta = ((int)now.DayOfWeek - (int)targetDow + 7) % 7;
+            // Si "dernier/dernière" est précisé ou si le jour correspond à aujourd'hui avec "dernier", remonter d'une semaine
+            if (delta == 0 && !string.IsNullOrEmpty(weekdayMatch.Groups[2].Value))
+                delta = 7;
+            date = now.AddDays(-delta);
+            textWithoutDate = raw.Remove(weekdayMatch.Index, weekdayMatch.Length);
         }
         else
         {
@@ -188,6 +205,21 @@ public static partial class NaturalLanguageParser
         return (best, Math.Min(0.95, bestScore));
     }
 
+    private static bool TryMapWeekday(string raw, out DayOfWeek dow)
+    {
+        switch (BudgetExcelService.Normalize(raw))
+        {
+            case "lundi": dow = DayOfWeek.Monday; return true;
+            case "mardi": dow = DayOfWeek.Tuesday; return true;
+            case "mercredi": dow = DayOfWeek.Wednesday; return true;
+            case "jeudi": dow = DayOfWeek.Thursday; return true;
+            case "vendredi": dow = DayOfWeek.Friday; return true;
+            case "samedi": dow = DayOfWeek.Saturday; return true;
+            case "dimanche": dow = DayOfWeek.Sunday; return true;
+            default: dow = default; return false;
+        }
+    }
+
     [GeneratedRegex(@"([+-]?)\s*(\d+(?:[.,]\d{1,2})?)\s*(€|\$|£|eur|euros?|dollars?|usd|cad|chf)?", RegexOptions.IgnoreCase)]
     private static partial Regex AmountRegex();
 
@@ -196,6 +228,12 @@ public static partial class NaturalLanguageParser
 
     [GeneratedRegex(@"\b(avant[- ]hier|hier|aujourd'?hui|demain)\b", RegexOptions.IgnoreCase)]
     private static partial Regex RelativeDateWordRegex();
+
+    [GeneratedRegex(@"\bil\s+y\s+a\s+(\d{1,3})\s+jours?\b", RegexOptions.IgnoreCase)]
+    private static partial Regex DaysAgoRegex();
+
+    [GeneratedRegex(@"\b(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)(?:\s+(dernier|derni[èe]re|pass[ée]e?))?\b", RegexOptions.IgnoreCase)]
+    private static partial Regex WeekdayRegex();
 
     [GeneratedRegex(@"\b(euros?|eur|dollars?|usd|cad|chf)\b|€|\$|£", RegexOptions.IgnoreCase)]
     private static partial Regex CurrencyTokenRegex();

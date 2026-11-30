@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { callHost } from '../api';
 import { catIcon, sectionWash } from '../categories';
-import { formatMoney, formatShortDate, MONTHS_LONG, relativeDayLabel, splitMoney } from '../format';
+import { formatMoney, formatShortDate, MONTHS_LONG, relativeDayLabel, safeHexColor, splitMoney } from '../format';
 import { useApp } from '../store';
-import type { TransactionRecord } from '../types';
+import type { DashboardDailyData, TransactionRecord } from '../types';
 import { MonthHeader } from './MonthHeader';
 import { useCountUp } from './motion';
 
@@ -26,25 +26,38 @@ interface DayData {
   ops: { label: string; icon: string; amount: number }[];
 }
 
+/** PERF-01 : isole l'animation 60 FPS useCountUp pour éviter ~40 re-renders complets de DashboardPage. */
+const AnimatedBalance = memo(function AnimatedBalance({ amount, currency, negative }: { amount: number; currency: string; negative: boolean }) {
+  const shown = useCountUp(Math.abs(amount));
+  const split = splitMoney(shown, currency);
+  return (
+    <div className={`big-left num ${negative ? 'neg' : ''}`}>
+      {split.head}
+      <span className="tail">{split.tail}</span>
+    </div>
+  );
+});
+
 export function DashboardPage() {
   const { snapshot, month, year, currency, navigate, openQuickAdd, goals, recurring } = useApp();
   const [list, setList] = useState<TransactionRecord[]>([]);
-  const [prev, setPrev] = useState<TransactionRecord[][]>([]);
+  const [habit, setHabit] = useState<number[] | null>(null);
   const [hover, setHover] = useState<number | null>(null);
 
   useEffect(() => {
     let alive = true;
-    callHost<TransactionRecord[]>('transactions.list', { year, month })
-      .then((l) => alive && setList(l))
-      .catch(() => alive && setList([]));
-    // Les 3 mois précédents servent à calculer le « rythme habituel ».
-    const prevMonths = [1, 2, 3].map((k) => {
-      const idx = year * 12 + (month - 1) - k;
-      return { y: Math.floor(idx / 12), m: (idx % 12) + 1 };
-    });
-    Promise.all(prevMonths.map((p) => callHost<TransactionRecord[]>('transactions.list', { year: p.y, month: p.m }).catch(() => [] as TransactionRecord[])))
-      .then((r) => alive && setPrev(r))
-      .catch(() => undefined);
+    // PERF-02 : un seul appel RPC SQL agrégé remplace 4 appels transactions.list (mois courant + 3 précédents)
+    callHost<DashboardDailyData>('dashboard.getDailyData', { year, month })
+      .then((res) => {
+        if (!alive) return;
+        setList(res.transactions ?? []);
+        setHabit(res.habitCumulative ?? null);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setList([]);
+        setHabit(null);
+      });
     return () => {
       alive = false;
     };
@@ -93,29 +106,6 @@ export function DashboardPage() {
     return days.map((d) => (acc += d.total));
   }, [days]);
 
-  const habit = useMemo(() => {
-    const series = prev
-      .map((l) => {
-        const per = Array.from({ length: 31 }, () => 0);
-        let any = false;
-        for (const t of l) {
-          if (t.isMonthlyBase || !isExpense(t)) continue;
-          const d = Number(t.date.slice(8, 10));
-          if (d >= 1 && d <= 31) {
-            per[d - 1] += t.amount;
-            any = true;
-          }
-        }
-        if (!any) return null;
-        let acc = 0;
-        return per.map((v) => (acc += v));
-      })
-      .filter((x): x is number[] => x !== null);
-    if (!series.length) return null;
-    return Array.from({ length: daysInMonth }, (_, i) => series.reduce((s, sr) => s + sr[i], 0) / series.length);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prev, daysInMonth, catById]);
-
   const lineMax = Math.max(1, ...cumul, ...(habit ?? [0]));
   const xOf = (i: number) => ((i + 0.5) / daysInMonth) * 1000;
   const pathFor = (vals: number[], upTo: number) =>
@@ -125,16 +115,14 @@ export function DashboardPage() {
       .join(' ');
   const shownDays = elapsed || daysInMonth;
   const cumPath = hasDaily ? pathFor(cumul, shownDays) : '';
-  const habitPath = habit && hasDaily ? pathFor(habit, daysInMonth) : '';
-  const vsHabit = habit && isCurrent && elapsed > 0 ? cumul[elapsed - 1] - habit[elapsed - 1] : null;
+  const habitPath = habit && habit.length > 0 && hasDaily ? pathFor(habit, Math.min(daysInMonth, habit.length)) : '';
+  const vsHabit = habit && habit.length >= elapsed && isCurrent && elapsed > 0 ? cumul[elapsed - 1] - habit[elapsed - 1] : null;
 
   /* ───── Chiffres du mois ───── */
   const m = snapshot.months[month - 1];
   const prevM = month > 1 ? snapshot.months[month - 2] : null;
   const hasData = m.totalIncome !== 0 || m.totalFixed !== 0 || m.totalVariable !== 0;
   const delta = prevM && hasData && (prevM.totalIncome || prevM.totalFixed || prevM.totalVariable) ? m.netSavings - prevM.netSavings : null;
-  const shown = useCountUp(Math.abs(m.netSavings));
-  const split = splitMoney(shown, currency);
   const negative = m.netSavings < 0;
 
   const variableDated = list.filter((t) => !t.isMonthlyBase && sectionOf(t) === 'variable');
@@ -221,7 +209,7 @@ export function DashboardPage() {
         <div className="grow">
           <MonthHeader />
         </div>
-        <button className="search search-btn" style={{ width: 380, maxWidth: '100%' }} onClick={() => openQuickAdd()}>
+        <button className="search search-btn" data-tour="quick-add" style={{ width: 380, maxWidth: '100%' }} onClick={() => openQuickAdd()}>
           <Search size={17} />
           <span className="grow">Ajouter, ex. « resto 24 hier »</span>
           <kbd className="kbd">Ctrl K</kbd>
@@ -230,14 +218,11 @@ export function DashboardPage() {
 
       <div className="dash-top">
         {/* Le mois */}
-        <section className="card" style={{ padding: '24px 28px 18px' }}>
+        <section className="card" data-tour="dash-hero" style={{ padding: '24px 28px 18px' }}>
           <div className="row" style={{ alignItems: 'flex-end', gap: 40, flexWrap: 'wrap' }}>
             <div>
               <div className="stat-k" style={{ fontSize: 14 }}>{!hasData ? 'Rien de saisi ce mois-ci' : negative ? 'Vous dépassez de' : 'Il vous reste'}</div>
-              <div className={`big-left num ${negative ? 'neg' : ''}`}>
-                {split.head}
-                <span className="tail">{split.tail}</span>
-              </div>
+              <AnimatedBalance amount={m.netSavings} currency={currency} negative={negative} />
             </div>
             <div className="row num" style={{ gap: 30, paddingBottom: 6 }}>
               <div>
@@ -416,7 +401,7 @@ export function DashboardPage() {
       </div>
 
       {/* Enveloppes */}
-      <section>
+      <section data-tour="dash-envelopes">
         <div className="row" style={{ alignItems: 'baseline', gap: 14, marginBottom: 12, flexWrap: 'wrap' }}>
           <h2 className="section-title">Enveloppes</h2>
           {envelopes.length > 0 && elapsed > 0 && elapsed < daysInMonth && (
@@ -437,7 +422,7 @@ export function DashboardPage() {
               const over = e.spent > e.cap;
               const left = Math.max(0, e.cap - e.spent);
               const fill = over ? 100 : Math.round((left / e.cap) * 100);
-              const color = over ? 'var(--neg)' : e.cat.color || 'var(--accent)';
+              const color = over ? 'var(--neg)' : safeHexColor(e.cat.color, '#4F46E5');
               return (
                 <button key={e.cat.id} className="env num" onClick={() => navigate('operations', { categoryId: e.cat.id })} title="Voir les opérations">
                   <span className="liquid" style={{ height: `${fill}%`, background: `color-mix(in srgb, ${color} ${over ? 20 : 17}%, transparent)`, animationDelay: `${i * 60}ms` }} />
@@ -517,7 +502,7 @@ export function DashboardPage() {
                       <strong style={{ fontWeight: 750 }}>{pct} %</strong>
                     </div>
                     <div className="progress" style={{ height: 6, margin: '8px 0 5px' }}>
-                      <span style={{ width: `${pct}%`, background: g.color }} />
+                      <span style={{ width: `${pct}%`, background: safeHexColor(g.color, '#4F46E5') }} />
                     </div>
                     <div className="faint num" style={{ fontSize: 12 }}>
                       {formatMoney(g.saved, currency, { decimals: 'auto' })} sur {formatMoney(g.target, currency, { decimals: 'auto' })}

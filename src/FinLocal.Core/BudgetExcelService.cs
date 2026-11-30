@@ -28,10 +28,22 @@ public static partial class BudgetExcelService
         "#10B981", "#059669", "#34D399", "#047857"
     ];
 
+    public const long MaxExcelFileBytes = 50L * 1024 * 1024; // 50 Mo
+
+    /// <summary>Neutralise l'injection de formules Excel (CWE-1236) sur les cellules textuelles.</summary>
+    public static string SanitizeExcelText(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        return value[0] is '=' or '+' or '-' or '@' or '\t' or '\r' ? "'" + value : value;
+    }
+
     public static ExcelImportSummary ImportBudgetExcel(FinLocalDatabase db, string filePath, int year, bool replaceExistingData = true)
     {
-        if (!File.Exists(filePath))
+        var info = new FileInfo(filePath);
+        if (!info.Exists)
             throw new FileNotFoundException("Fichier Excel introuvable.", filePath);
+        if (info.Length > MaxExcelFileBytes)
+            throw new InvalidOperationException("Le classeur Excel dépasse la taille maximale autorisée (50 Mo).");
 
         var warnings = new List<string>();
         using var wb = new XLWorkbook(filePath);
@@ -325,7 +337,7 @@ public static partial class BudgetExcelService
                 if (section == CategorySection.Fixed && !string.IsNullOrWhiteSpace(r.Category.GroupName) && r.Category.GroupName != lastGroup)
                 {
                     lastGroup = r.Category.GroupName;
-                    ws.Cell(row, 1).Value = lastGroup;
+                    ws.Cell(row, 1).Value = SanitizeExcelText(lastGroup);
                     ws.Cell(row, 1).Style.Font.Bold = true;
                     ws.Cell(row, 1).Style.Font.FontColor = XLColor.FromHtml("#475569");
                     ws.Range(row, 1, row, 14).Style.Fill.BackgroundColor = XLColor.FromHtml("#F8FAFC");
@@ -333,7 +345,7 @@ public static partial class BudgetExcelService
                 }
 
                 catRowMap[r.Category.Id] = row;
-                ws.Cell(row, 1).Value = r.Category.Name;
+                ws.Cell(row, 1).Value = SanitizeExcelText(r.Category.Name);
                 for (var m = 0; m < 12; m++)
                 {
                     if (r.Months[m].Total != 0)
@@ -394,7 +406,7 @@ public static partial class BudgetExcelService
         // TRANSFER RULES
         foreach (var tr in snap.TransferRules)
         {
-            ws.Cell(row, 1).Value = tr.Rule.Name;
+            ws.Cell(row, 1).Value = SanitizeExcelText(tr.Rule.Name);
             for (var c = 2; c <= 13; c++)
             {
                 var col = XLHelper.GetColumnLetterFromNumber(c);
@@ -467,11 +479,11 @@ public static partial class BudgetExcelService
         foreach (var t in txs)
         {
             txSheet.Cell(trRow, 1).Value = t.Date;
-            txSheet.Cell(trRow, 2).Value = catNames.GetValueOrDefault(t.CategoryId, "?");
-            txSheet.Cell(trRow, 3).Value = t.Label;
+            txSheet.Cell(trRow, 2).Value = SanitizeExcelText(catNames.GetValueOrDefault(t.CategoryId, "?"));
+            txSheet.Cell(trRow, 3).Value = SanitizeExcelText(t.Label);
             txSheet.Cell(trRow, 4).Value = (double)t.Amount;
             txSheet.Cell(trRow, 4).Style.NumberFormat.Format = moneyFmt;
-            txSheet.Cell(trRow, 5).Value = t.Source;
+            txSheet.Cell(trRow, 5).Value = SanitizeExcelText(t.Source);
             trRow++;
         }
         txSheet.Columns().AdjustToContents();
