@@ -10,6 +10,7 @@ export interface CategoryRecord {
   defaultMonthlyAmount: number;
   color: string;
   isArchived: boolean;
+  icon: string;
 }
 
 export interface TransactionRecord {
@@ -111,6 +112,7 @@ export interface BootstrapPayload {
   hasCategories: boolean;
   settings: AppSettings;
   yearSnapshot: YearSnapshot;
+  recurringGenerated?: number;
 }
 
 export interface ExcelImportSummary {
@@ -169,4 +171,31 @@ export interface ExcelImportResult {
   summary?: ExcelImportSummary;
   settings?: AppSettings;
   snapshot?: YearSnapshot;
+}
+
+export interface SavingsGoal {
+  id: number;
+  name: string;
+  icon: string;
+  color: string;
+  target: number;
+  saved: number;
+  targetDate: string | null;
+  sortOrder: number;
+}
+
+export type RecurringFrequency = 'monthly' | 'yearly';
+
+export interface RecurringItem {
+  id: number;
+  name: string;
+  categoryId: number;
+  amount: number;
+  frequency: RecurringFrequency;
+  dayOfMonth: number;
+  monthOfYear: number;
+  startDate: string;
+  isActive: boolean;
+  lastGenerated: string | null;
+  nextDate?: string | null;
 }

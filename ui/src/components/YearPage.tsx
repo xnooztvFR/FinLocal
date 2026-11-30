@@ -5,7 +5,8 @@ import { capitalize, evalSimpleAmount, formatMoney, MONTHS_LONG, MONTHS_SHORT, s
 import { activeMonthCount, lastElapsedMonth, useApp } from '../store';
 import type { CategoryRecord, CategorySection, CategoryYearRow, ExcelImportResult, TransactionRecord, YearSnapshot } from '../types';
 import { CategoryModal, emptyCategory } from './CategoryModal';
-import { MonthRibbon } from './MonthRibbon';
+import { catIcon, sectionWash } from '../categories';
+import { Select } from './Select';
 import { Segmented } from './ui';
 
 type View = 'category' | 'grid';
@@ -33,6 +34,22 @@ export function YearPage() {
   }, [view]);
 
   const last = lastElapsedMonth(year);
+  const [prevSnap, setPrevSnap] = useState<YearSnapshot | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setPrevSnap(null);
+    callHost<YearSnapshot>('budget.getYear', { year: year - 1 })
+      .then((s) => alive && setPrevSnap(s))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [year]);
+  const span = Math.max(1, last || 12);
+  const sumTo = (vals: number[]) => vals.slice(0, span).reduce((a, b) => a + b, 0);
+  const prevHas = prevSnap ? prevSnap.months.some((m) => m.totalIncome || m.totalFixed || m.totalVariable) : false;
+  const pctDelta = (cur: number, prev: number) => (prev > 0 ? Math.round(((cur - prev) / prev) * 100) : null);
+  const prevRowTotals = new Map(prevSnap?.rows.map((r) => [r.category.id, sumTo(r.months.map((c) => c.total))]) ?? []);
   const activeCount = activeMonthCount(snapshot.months, last);
 
   const sections = useMemo(
@@ -147,6 +164,15 @@ export function YearPage() {
           </button>
         </div>
         <div className="grow" />
+        <div style={{ width: 170 }}>
+          <Select<number>
+            ariaLabel="Mois affiché"
+            value={month}
+            onChange={setMonth}
+            minPopWidth={200}
+            options={MONTHS_LONG.map((mo, i) => ({ value: i + 1, label: capitalize(mo), icon: '📅' }))}
+          />
+        </div>
         <Segmented<View>
           label="Affichage"
           value={view}
@@ -170,14 +196,51 @@ export function YearPage() {
         </button>
       </header>
 
-      <div className="row" style={{ gap: 28, flexWrap: 'wrap' }}>
-        <MonthRibbon showYear={false} />
-        <div className="num">
-          <div className="muted" style={{ fontSize: 14 }}>{year === new Date().getFullYear() ? 'Épargné depuis janvier' : `Épargné en ${year}`}</div>
-          <div style={{ fontSize: 30, fontWeight: 600, letterSpacing: '-0.03em', color: savedSoFar >= 0 ? 'var(--pos)' : 'var(--neg)' }}>
-            {formatMoney(savedSoFar, currency, { decimals: 'none' })}
-          </div>
-        </div>
+      <div className="kpis num">
+        {(() => {
+          const inc = sumTo(snapshot.months.map((m) => m.totalIncome));
+          const exp = sumTo(snapshot.months.map((m) => m.totalFixed + m.totalVariable));
+          const pInc = prevSnap ? sumTo(prevSnap.months.map((m) => m.totalIncome)) : 0;
+          const pExp = prevSnap ? sumTo(prevSnap.months.map((m) => m.totalFixed + m.totalVariable)) : 0;
+          const dInc = prevHas ? pctDelta(inc, pInc) : null;
+          const dExp = prevHas ? pctDelta(exp, pExp) : null;
+          const rate = inc > 0 ? Math.round((savedSoFar / inc) * 100) : null;
+          const sparkPath = (vals: number[]) => {
+            const v = vals.slice(0, span);
+            if (v.length < 2) return '';
+            const max = Math.max(...v), min = Math.min(...v);
+            return v.map((x, i) => `${i ? 'L' : 'M'}${Math.round((i / (v.length - 1)) * 146 + 2)} ${Math.round(50 - ((x - min) / (max - min || 1)) * 44)}`).join(' ');
+          };
+          let acc = 0;
+          const cumNet = snapshot.months.map((m) => (acc += m.netSavings));
+          const periodTxt = year === new Date().getFullYear() ? 'depuis janvier' : `en ${year}`;
+          return (
+            <>
+              <div className="kpi">
+                <div className="k">💰 Revenus {periodTxt}</div>
+                <div className="v">{formatMoney(inc, currency, { decimals: 'none' })}</div>
+                <div className="d" style={{ color: dInc === null ? undefined : dInc >= 0 ? 'var(--pos)' : 'var(--neg)' }}>
+                  {dInc === null ? 'Pas de comparaison possible' : `${dInc >= 0 ? '▲' : '▼'} ${Math.abs(dInc)} % par rapport à ${year - 1}`}
+                </div>
+                <svg width="150" height="56" viewBox="0 0 150 56" aria-hidden="true"><path d={sparkPath(snapshot.months.map((m) => m.totalIncome))} fill="none" stroke="var(--sec-income)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </div>
+              <div className="kpi">
+                <div className="k">💸 Dépenses {periodTxt}</div>
+                <div className="v">{formatMoney(exp, currency, { decimals: 'none' })}</div>
+                <div className="d" style={{ color: dExp === null ? undefined : dExp <= 0 ? 'var(--pos)' : 'var(--neg)' }}>
+                  {dExp === null ? 'Pas de comparaison possible' : `${dExp >= 0 ? '▲' : '▼'} ${Math.abs(dExp)} % par rapport à ${year - 1}`}
+                </div>
+                <svg width="150" height="56" viewBox="0 0 150 56" aria-hidden="true"><path d={sparkPath(snapshot.months.map((m) => m.totalFixed + m.totalVariable))} fill="none" stroke="var(--sec-variable)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </div>
+              <div className="kpi feature">
+                <div className="k">🐷 Épargné {periodTxt}</div>
+                <div className="v">{formatMoney(savedSoFar, currency, { decimals: 'none' })}</div>
+                <div className="d">{rate === null ? '—' : `${rate} % de vos revenus`}</div>
+                <svg width="150" height="56" viewBox="0 0 150 56" aria-hidden="true"><path d={sparkPath(cumNet)} fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </div>
+            </>
+          );
+        })()}
       </div>
 
       {view === 'category' ? (
@@ -185,17 +248,19 @@ export function YearPage() {
           {sections.map((sec) => (
             <section className="card" style={{ padding: '6px 26px 10px' }} key={sec.section}>
               <div className="year-grid year-head num">
-                <h2 className="row" style={{ fontSize: 17, fontWeight: 600, gap: 10 }}>
-                  <span className="dot" style={{ width: 10, height: 10, borderRadius: 3, background: sectionColorVar(sec.section) }} />
-                  {sectionLabel(sec.section)}
+                <h2 className="row" style={{ gap: 8 }}>
+                  <span className="sec-pill" style={{ background: `color-mix(in srgb, ${sectionColorVar(sec.section)} 16%, transparent)`, color: sectionColorVar(sec.section) }}>
+                    {sectionLabel(sec.section)}
+                  </span>
                   <button className="icon-btn" style={{ width: 32, height: 32 }} aria-label={`Ajouter une catégorie dans ${sectionLabel(sec.section)}`} title="Ajouter une catégorie" onClick={() => setCatModal(emptyCategory(sec.section))}>
                     <Plus size={16} />
                   </button>
                 </h2>
-                <div className="faint hide-narrow" style={{ fontSize: 13 }}>Sur 12 mois</div>
+                <div className="faint hide-mid" style={{ fontSize: 13 }}>Sur 12 mois</div>
                 <HeadStat label={capitalize(MONTHS_LONG[month - 1])} value={formatMoney(sec.monthTotals[month - 1], currency)} strong />
                 <HeadStat label="Moyenne par mois" value={formatMoney(sec.total / activeCount, currency)} />
-                <HeadStat label={`Total ${year}`} value={formatMoney(sec.total, currency)} className="hide-narrow" />
+                <HeadStat label={`Total ${year}`} value={formatMoney(sec.total, currency)} className="hide-mid" />
+                <div className="faint hide-narrow hide-mid" style={{ fontSize: 12, textAlign: 'right' }}>vs {year - 1}</div>
               </div>
 
               {sec.rows.length === 0 && (
@@ -221,6 +286,7 @@ export function YearPage() {
                   onPickMonth={setMonth}
                   onOpenCategory={() => setCatModal(row.category)}
                   onSeeOps={() => navigate('operations', { categoryId: row.category.id, month })}
+                  delta={prevHas && prevRowTotals.has(row.category.id) ? pctDelta(sumTo(row.months.map((c) => c.total)), prevRowTotals.get(row.category.id)!) : null}
                 />
               ))}
             </section>
@@ -229,14 +295,14 @@ export function YearPage() {
           {snapshot.transferRules.length > 0 && (
             <section className="card" style={{ padding: '6px 26px 10px' }}>
               <div className="year-grid year-head num">
-                <h2 className="row" style={{ fontSize: 17, fontWeight: 600, gap: 10 }}>
-                  <span className="dot" style={{ width: 10, height: 10, borderRadius: 3, background: 'var(--ink-3)' }} />
-                  Virements calculés
+                <h2 className="row" style={{ gap: 8 }}>
+                  <span className="sec-pill" style={{ background: 'var(--panel-2)', color: 'var(--ink-2)' }}>Virements calculés</span>
                 </h2>
-                <div className="hide-narrow" />
+                <div className="hide-mid" />
                 <div />
                 <div />
-                <div className="hide-narrow" />
+                <div className="hide-mid" />
+                <div className="hide-narrow hide-mid" />
               </div>
               {snapshot.transferRules.map((r) => {
                 const max = Math.max(1, ...r.months.map(Math.abs));
@@ -251,7 +317,8 @@ export function YearPage() {
                       <div className="faint" style={{ fontSize: 12 }}>{r.rule.isActive ? 'Calculé par une règle' : 'Règle en pause'}</div>
                     </div>
                     <div className="muted" style={{ textAlign: 'right' }}>{formatMoney(r.annualTotal / activeCount, currency)}</div>
-                    <div className="muted hide-narrow" style={{ textAlign: 'right' }}>{formatMoney(r.annualTotal, currency)}</div>
+                    <div className="muted hide-mid" style={{ textAlign: 'right' }}>{formatMoney(r.annualTotal, currency)}</div>
+                    <div className="hide-narrow hide-mid" />
                   </div>
                 );
               })}
@@ -260,14 +327,14 @@ export function YearPage() {
 
           <section className="net-card">
             <div className="year-grid num" style={{ minHeight: 76 }}>
-              <h2 style={{ fontSize: 17, fontWeight: 600 }}>Épargne du mois</h2>
-              <div className="spark hide-narrow" aria-hidden="true" style={{ height: 30 }}>
+              <h2 style={{ fontFamily: 'var(--display)', fontSize: 20, fontWeight: 700 }}>Épargne du mois</h2>
+              <div className="spark hide-mid" aria-hidden="true" style={{ height: 30 }}>
                 {snapshot.months.map((m, i) => (
                   <span
                     key={i}
                     style={{
                       height: Math.max(3, Math.round((Math.abs(m.netSavings) / netMax) * 30)),
-                      background: i + 1 === month ? (m.netSavings < 0 ? 'var(--neg)' : 'var(--pos-bright)') : undefined,
+                      background: i + 1 === month ? '#fff' : undefined,
                     }}
                   />
                 ))}
@@ -276,7 +343,8 @@ export function YearPage() {
                 {formatMoney(snapshot.months[month - 1].netSavings, currency)}
               </div>
               <div style={{ textAlign: 'right', opacity: 0.75 }}>{formatMoney(snapshot.annual.netSavings / activeCount, currency)}</div>
-              <div className="hide-narrow" style={{ textAlign: 'right', opacity: 0.75 }}>{formatMoney(snapshot.annual.netSavings, currency)}</div>
+              <div className="hide-mid" style={{ textAlign: 'right', opacity: 0.75 }}>{formatMoney(snapshot.annual.netSavings, currency)}</div>
+              <div className="hide-narrow hide-mid" />
             </div>
           </section>
         </>
@@ -310,7 +378,7 @@ function HeadStat({ label, value, strong, className }: { label: string; value: s
 
 function Spark({ values, max, month, last, color, onPick }: { values: number[]; max: number; month: number; last: number; color: string; onPick: (m: number) => void }) {
   return (
-    <div className="spark hide-narrow">
+    <div className="spark hide-mid">
       {values.map((v, i) => {
         const future = i + 1 > last && v === 0;
         return (
@@ -346,9 +414,10 @@ interface RowProps {
   onPickMonth: (m: number) => void;
   onOpenCategory: () => void;
   onSeeOps: () => void;
+  delta: number | null;
 }
 
-function CategoryRow({ row, month, last, activeCount, editing, draft, setDraft, onEdit, onCommit, onCancel, onPickMonth, onOpenCategory, onSeeOps }: RowProps) {
+function CategoryRow({ row, month, last, activeCount, editing, draft, setDraft, onEdit, onCommit, onCancel, onPickMonth, onOpenCategory, onSeeOps, delta }: RowProps) {
   const { currency } = useApp();
   const cell = row.months[month - 1];
   const max = Math.max(1, ...row.months.map((c) => Math.abs(c.total)));
@@ -358,9 +427,8 @@ function CategoryRow({ row, month, last, activeCount, editing, draft, setDraft, 
   return (
     <div className="year-grid year-row num">
       <div className="name">
-        <button className="link-btn" style={{ color: 'var(--ink)', fontSize: 15, fontWeight: 500, textAlign: 'left' }} onClick={onOpenCategory} title="Modifier la catégorie">
-          <span>{cat.name}</span>
-        </button>
+        <span className="ico sm" style={{ background: sectionWash(cat.section) }}>{catIcon(cat)}</span>
+        <button onClick={onOpenCategory} title="Modifier la catégorie">{cat.name}</button>
       </div>
       <Spark values={row.months.map((c) => c.total)} max={max} month={month} last={last} color={sectionColorVar(cat.section)} onPick={onPickMonth} />
       <div style={{ position: 'relative', display: 'flex', justifyContent: 'flex-end' }}>
@@ -390,7 +458,16 @@ function CategoryRow({ row, month, last, activeCount, editing, draft, setDraft, 
         )}
       </div>
       <div className="muted" style={{ textAlign: 'right' }}>{formatMoney(row.annualTotal / activeCount, currency)}</div>
-      <div className="muted hide-narrow" style={{ textAlign: 'right' }}>{formatMoney(row.annualTotal, currency)}</div>
+      <div className="muted hide-mid" style={{ textAlign: 'right' }}>{formatMoney(row.annualTotal, currency)}</div>
+      <div className="hide-narrow hide-mid" style={{ textAlign: 'right' }}>
+        {delta === null || !Number.isFinite(delta) ? (
+          <span className="faint">—</span>
+        ) : (
+          <span className={`pill ${delta === 0 ? 'pill-neutral' : (cat.section === 'income' ? delta > 0 : delta < 0) ? 'pill-pos' : 'pill-neg'}`}>
+            {delta > 0 ? '+' : delta < 0 ? '−' : ''}{Math.abs(delta)} %
+          </span>
+        )}
+      </div>
     </div>
   );
 }

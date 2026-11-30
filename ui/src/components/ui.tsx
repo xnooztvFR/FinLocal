@@ -128,3 +128,13 @@ export function isTyping(): boolean {
 export function anyModalOpen(): boolean {
   return document.querySelector('.overlay') !== null;
 }
+
+/* ───────────── Tuile d’icône colorée (style Réglages Apple) ───────────── */
+
+export function IconTile({ icon: Icon, color, size = 28 }: { icon: React.ComponentType<{ size?: number; strokeWidth?: number }>; color: string; size?: number }) {
+  return (
+    <span className="icon-tile" aria-hidden="true" style={{ width: size, height: size, background: color }}>
+      <Icon size={Math.round(size * 0.58)} strokeWidth={2.2} />
+    </span>
+  );
+}

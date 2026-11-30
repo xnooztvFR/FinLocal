@@ -1,286 +1,566 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { ArrowDown, ArrowUp, FileSpreadsheet, Plus, Upload } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Search } from 'lucide-react';
 import { callHost } from '../api';
-import { formatMoney, MONTHS_LONG, MONTHS_SHORT, relativeDayLabel, sectionTone, splitMoney } from '../format';
+import { catIcon, sectionWash } from '../categories';
+import { formatMoney, formatShortDate, MONTHS_LONG, relativeDayLabel, splitMoney } from '../format';
 import { useApp } from '../store';
-import type { ExcelImportResult, TransactionRecord } from '../types';
-import { MonthRibbon } from './MonthRibbon';
-import { initialOf } from './ui';
+import type { TransactionRecord } from '../types';
+import { MonthHeader } from './MonthHeader';
+import { useCountUp } from './motion';
 
 export function installmentIndex(plan: { startYear: number; startMonth: number; totalMonths: number }, y: number, m: number): number | null {
   const k = y * 12 + m - (plan.startYear * 12 + plan.startMonth) + 1;
   return k >= 1 && k <= plan.totalMonths ? k : null;
 }
 
+const WEEKDAY = new Intl.DateTimeFormat('fr-FR', { weekday: 'short' });
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const rowBtn = { width: '100%', border: 0, background: 'none', padding: 0, color: 'inherit', textAlign: 'left' as const };
+const SPEND_COLORS = ['#6366F1', '#A855F7', '#EC4899', '#0EA5E9', '#14B8A6', '#22C55E', '#94A3B8', '#C084FC'];
+const isoOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+interface DayData {
+  day: number;
+  total: number;
+  fixed: boolean;
+  ops: { label: string; icon: string; amount: number }[];
+}
+
 export function DashboardPage() {
-  const { snapshot, month, year, currency, navigate, openQuickAdd, run, replaceAll, toast } = useApp();
-  const [recent, setRecent] = useState<TransactionRecord[]>([]);
+  const { snapshot, month, year, currency, navigate, openQuickAdd, goals, recurring } = useApp();
+  const [list, setList] = useState<TransactionRecord[]>([]);
+  const [prev, setPrev] = useState<TransactionRecord[][]>([]);
+  const [hover, setHover] = useState<number | null>(null);
 
   useEffect(() => {
     let alive = true;
     callHost<TransactionRecord[]>('transactions.list', { year, month })
-      .then((list) => {
-        if (!alive) return;
-        setRecent(
-          list
-            .filter((t) => !t.isMonthlyBase)
-            .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
-            .slice(0, 4)
-        );
-      })
-      .catch(() => alive && setRecent([]));
+      .then((l) => alive && setList(l))
+      .catch(() => alive && setList([]));
+    // Les 3 mois précédents servent à calculer le « rythme habituel ».
+    const prevMonths = [1, 2, 3].map((k) => {
+      const idx = year * 12 + (month - 1) - k;
+      return { y: Math.floor(idx / 12), m: (idx % 12) + 1 };
+    });
+    Promise.all(prevMonths.map((p) => callHost<TransactionRecord[]>('transactions.list', { year: p.y, month: p.m }).catch(() => [] as TransactionRecord[])))
+      .then((r) => alive && setPrev(r))
+      .catch(() => undefined);
     return () => {
       alive = false;
     };
   }, [snapshot, year, month]);
 
-  const m = snapshot.months[month - 1];
-  const prev = month > 1 ? snapshot.months[month - 2] : null;
-  const hasData = m.totalIncome !== 0 || m.totalFixed !== 0 || m.totalVariable !== 0;
-  const prevHasData = prev && (prev.totalIncome !== 0 || prev.totalFixed !== 0 || prev.totalVariable !== 0);
-  const delta = prevHasData && hasData ? m.netSavings - prev!.netSavings : null;
-  const monthName = MONTHS_LONG[month - 1];
-  const split = splitMoney(Math.abs(m.netSavings), currency);
-  const negative = m.netSavings < 0;
+  const catById = useMemo(() => new Map(snapshot.categories.map((c) => [c.id, c])), [snapshot.categories]);
+  const sectionOf = (t: TransactionRecord) => catById.get(t.categoryId)?.section;
+  const isExpense = (t: TransactionRecord) => {
+    const s = sectionOf(t);
+    return s === 'fixed' || s === 'variable';
+  };
 
-  // Montant par jour restant : uniquement pour le mois en cours.
   const now = new Date();
   const isCurrent = year === now.getFullYear() && month === now.getMonth() + 1;
-  const daysLeft = isCurrent ? new Date(year, month, 0).getDate() - now.getDate() + 1 : 0;
+  const isFuture = year * 12 + month > now.getFullYear() * 12 + now.getMonth() + 1;
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const elapsed = isCurrent ? now.getDate() : isFuture ? 0 : daysInMonth;
 
-  const total = Math.max(m.totalIncome, m.totalFixed + m.totalVariable, 1);
-  const pct = (v: number) => `${Math.max(0, (v / total) * 100)}%`;
-  const rest = Math.max(0, m.totalIncome - m.totalFixed - m.totalVariable);
-
-  const budgets = useMemo(
-    () =>
-      snapshot.rows
-        .filter((r) => r.category.section !== 'income' && r.category.monthlyBudget > 0 && !r.category.isArchived)
-        .map((r) => {
-          const spent = r.months[month - 1].total;
-          const cap = r.category.monthlyBudget;
-          return { cat: r.category, spent, cap, ratio: spent / cap };
-        })
-        .sort((a, b) => b.ratio - a.ratio),
-    [snapshot, month]
-  );
-
-  const upcoming = useMemo(() => {
-    const ny = month === 12 ? year + 1 : year;
-    const nm = month === 12 ? 1 : month + 1;
-    const items: { key: string; name: string; detail: string; amount: number }[] = [];
-    if (month < 12) {
-      for (const r of snapshot.transferRules) {
-        if (!r.rule.isActive) continue;
-        const v = r.months[nm - 1];
-        if (v) items.push({ key: `r${r.rule.id}`, name: r.rule.name, detail: 'Virement calculé', amount: v });
-      }
+  /* ───── Jour par jour ───── */
+  const days = useMemo<DayData[]>(() => {
+    const arr: DayData[] = Array.from({ length: daysInMonth }, (_, i) => ({ day: i + 1, total: 0, fixed: false, ops: [] }));
+    const fixedPart = Array.from({ length: daysInMonth }, () => 0);
+    for (const t of list) {
+      if (t.isMonthlyBase || !isExpense(t)) continue;
+      const d = Number(t.date.slice(8, 10));
+      if (!d || d > daysInMonth) continue;
+      const cat = catById.get(t.categoryId);
+      arr[d - 1].total += t.amount;
+      arr[d - 1].ops.push({ label: t.label || cat?.name || '', icon: catIcon(cat), amount: t.amount });
+      if (cat?.section === 'fixed') fixedPart[d - 1] += t.amount;
     }
-    for (const p of snapshot.installments) {
-      const k = installmentIndex(p, ny, nm);
-      if (k) items.push({ key: `p${p.id}`, name: p.name, detail: k === p.totalMonths ? `Dernier paiement, ${k} sur ${p.totalMonths}` : `Paiement ${k} sur ${p.totalMonths}`, amount: p.monthlyAmount });
-    }
-    return { items: items.slice(0, 4), label: MONTHS_SHORT[nm - 1] };
-  }, [snapshot, month, year]);
+    arr.forEach((d, i) => {
+      d.ops.sort((a, b) => b.amount - a.amount);
+      d.fixed = fixedPart[i] > d.total / 2;
+    });
+    return arr;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list, daysInMonth, catById]);
 
-  const catById = useMemo(() => new Map(snapshot.categories.map((c) => [c.id, c])), [snapshot.categories]);
+  const hasDaily = days.some((d) => d.total > 0);
+  const scaleMax = Math.max(1, ...days.filter((d) => !d.fixed).map((d) => d.total));
+  const bigThreshold = scaleMax * 0.65;
+
+  const cumul = useMemo(() => {
+    let acc = 0;
+    return days.map((d) => (acc += d.total));
+  }, [days]);
+
+  const habit = useMemo(() => {
+    const series = prev
+      .map((l) => {
+        const per = Array.from({ length: 31 }, () => 0);
+        let any = false;
+        for (const t of l) {
+          if (t.isMonthlyBase || !isExpense(t)) continue;
+          const d = Number(t.date.slice(8, 10));
+          if (d >= 1 && d <= 31) {
+            per[d - 1] += t.amount;
+            any = true;
+          }
+        }
+        if (!any) return null;
+        let acc = 0;
+        return per.map((v) => (acc += v));
+      })
+      .filter((x): x is number[] => x !== null);
+    if (!series.length) return null;
+    return Array.from({ length: daysInMonth }, (_, i) => series.reduce((s, sr) => s + sr[i], 0) / series.length);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prev, daysInMonth, catById]);
+
+  const lineMax = Math.max(1, ...cumul, ...(habit ?? [0]));
+  const xOf = (i: number) => ((i + 0.5) / daysInMonth) * 1000;
+  const pathFor = (vals: number[], upTo: number) =>
+    vals
+      .slice(0, Math.max(1, upTo))
+      .map((v, i) => `${i ? 'L' : 'M'}${xOf(i)} ${160 - (v / lineMax) * 150}`)
+      .join(' ');
+  const shownDays = elapsed || daysInMonth;
+  const cumPath = hasDaily ? pathFor(cumul, shownDays) : '';
+  const habitPath = habit && hasDaily ? pathFor(habit, daysInMonth) : '';
+  const vsHabit = habit && isCurrent && elapsed > 0 ? cumul[elapsed - 1] - habit[elapsed - 1] : null;
+
+  /* ───── Chiffres du mois ───── */
+  const m = snapshot.months[month - 1];
+  const prevM = month > 1 ? snapshot.months[month - 2] : null;
+  const hasData = m.totalIncome !== 0 || m.totalFixed !== 0 || m.totalVariable !== 0;
+  const delta = prevM && hasData && (prevM.totalIncome || prevM.totalFixed || prevM.totalVariable) ? m.netSavings - prevM.netSavings : null;
+  const shown = useCountUp(Math.abs(m.netSavings));
+  const split = splitMoney(shown, currency);
+  const negative = m.netSavings < 0;
+
+  const variableDated = list.filter((t) => !t.isMonthlyBase && sectionOf(t) === 'variable');
+  const varTotal = variableDated.reduce((s, t) => s + t.amount, 0);
+  const daysWithout =
+    elapsed > 0 && variableDated.length > 0
+      ? days.slice(0, elapsed).filter((d) => !variableDated.some((t) => Number(t.date.slice(8, 10)) === d.day)).length
+      : null;
+  const biggest = days.reduce<DayData | null>((b, d) => (!b || d.total > b.total ? d : b), null);
+
+  /* ───── À faire ───── */
+  const overBudgets = snapshot.rows
+    .filter((r) => r.category.section !== 'income' && r.category.monthlyBudget > 0 && r.months[month - 1].total > r.category.monthlyBudget)
+    .sort((a, b) => b.months[month - 1].total / b.category.monthlyBudget - a.months[month - 1].total / a.category.monthlyBudget);
+
+  const todos: { key: string; icon: string; title: string; sub: string; cta: string; hot?: boolean; run: () => void }[] = [];
+  if (overBudgets.length) {
+    const top = overBudgets[0];
+    todos.push({
+      key: 'over',
+      icon: catIcon(top.category),
+      title: overBudgets.length > 1 ? `${overBudgets.length} plafonds dépassés` : `${top.category.name} : plafond dépassé`,
+      sub: `+${formatMoney(top.months[month - 1].total - top.category.monthlyBudget, currency)} sur ${formatMoney(top.category.monthlyBudget, currency, { decimals: 'auto' })}`,
+      cta: 'Voir',
+      hot: true,
+      run: () => navigate('operations', { categoryId: top.category.id }),
+    });
+  }
+  if ((isCurrent || isFuture) && m.totalFixed + m.totalIncome === 0 && prevM && prevM.totalFixed + prevM.totalIncome > 0) {
+    todos.push({ key: 'copy', icon: '📋', title: 'Reprendre le mois précédent', sub: 'Revenus et charges fixes en un clic', cta: 'Ouvrir', run: () => navigate('year') });
+  }
+  if (isCurrent) {
+    const lastImport = list.filter((t) => t.source === 'CsvImport').reduce((d, t) => (t.date > d ? t.date : d), '');
+    const ageDays = lastImport ? Math.round((now.getTime() - new Date(lastImport + 'T00:00:00').getTime()) / 86400000) : null;
+    if (ageDays === null || ageDays > 10)
+      todos.push({
+        key: 'import',
+        icon: '📥',
+        title: 'Importer votre relevé',
+        sub: lastImport ? `Dernière opération importée le ${formatShortDate(lastImport)}` : 'Aucun relevé importé ce mois-ci',
+        cta: 'Importer',
+        run: () => navigate('operations', { openImport: true }),
+      });
+  }
+  if (!recurring.length) todos.push({ key: 'rec', icon: '🔁', title: 'Automatiser loyer et salaire', sub: 'Ajoutés seuls chaque mois', cta: 'Créer', run: () => navigate('goals') });
+  if (!goals.length) todos.push({ key: 'goal', icon: '🎯', title: 'Créer un objectif d’épargne', sub: 'Vacances, voiture, coussin de sécurité…', cta: 'Créer', run: () => navigate('goals') });
+  if (!snapshot.categories.some((c) => c.monthlyBudget > 0))
+    todos.push({ key: 'caps', icon: '✉️', title: 'Fixer des plafonds', sub: 'Pour suivre vos enveloppes du mois', cta: 'Fixer', run: () => navigate('rules') });
+  const shownTodos = todos.slice(0, 3);
+
+  /* ───── Enveloppes ───── */
+  const timeFrac = daysInMonth ? elapsed / daysInMonth : 0;
+  const envelopes = snapshot.rows
+    .filter((r) => r.category.section !== 'income' && r.category.monthlyBudget > 0 && !r.category.isArchived)
+    .map((r) => {
+      const spent = r.months[month - 1].total;
+      const capv = r.category.monthlyBudget;
+      const ratio = spent / capv;
+      const pace: [string, string] =
+        ratio > 1 ? ['Dépassé', 'pill-neg'] : ratio > timeFrac + 0.1 ? ['Serré', 'pill-warn'] : ratio < timeFrac - 0.15 ? ['Large', 'pill-pos'] : ['OK', 'pill-pos'];
+      return { cat: r.category, spent, cap: capv, ratio, pace };
+    })
+    .sort((a, b) => b.ratio - a.ratio);
+
+  /* ───── Répartition du mois (montants du tableau inclus) ───── */
+  const topSpend = snapshot.rows
+    .filter((r) => r.category.section !== 'income' && r.months[month - 1].total > 0)
+    .sort((a, b) => b.months[month - 1].total - a.months[month - 1].total);
+  const spentMonth = Math.max(1, topSpend.reduce((s, r) => s + r.months[month - 1].total, 0));
+
+  /* ───── Bas de page ───── */
+  const recent = list.filter((t) => !t.isMonthlyBase).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id).slice(0, 5);
+  const todayIso = isoOf(now);
+  const weekIso = isoOf(new Date(now.getTime() + 7 * 86400000));
+  const upcoming = recurring
+    .filter((r) => r.isActive && r.nextDate && r.nextDate >= todayIso && r.nextDate <= weekIso)
+    .sort((a, b) => (a.nextDate ?? '').localeCompare(b.nextDate ?? ''));
+  const upcomingSigned = upcoming.reduce((s, r) => s + (catById.get(r.categoryId)?.section === 'income' ? r.amount : -r.amount), 0);
+  const signed = (t: TransactionRecord) => (sectionOf(t) === 'income' ? t.amount : -t.amount);
 
   return (
     <div className="page">
       <header className="page-head">
-        <h1 className="page-title grow">Synthèse</h1>
-        <MonthRibbon />
+        <div className="grow">
+          <MonthHeader />
+        </div>
+        <button className="search search-btn" style={{ width: 380, maxWidth: '100%' }} onClick={() => openQuickAdd()}>
+          <Search size={17} />
+          <span className="grow">Ajouter, ex. « resto 24 hier »</span>
+          <kbd className="kbd">Ctrl K</kbd>
+        </button>
       </header>
 
-      <section className="hero" aria-label={`Bilan de ${monthName}`}>
-        <div className="grow">
-          <div className="muted" style={{ fontSize: 16 }}>
-            {!hasData ? `Rien de saisi en ${monthName} pour l’instant` : negative ? `Vous dépassez en ${monthName} de` : `Il vous reste en ${monthName}`}
-          </div>
-          <div className="hero-amount num" style={negative ? { color: 'var(--neg)' } : undefined}>
-            <span className="big">{split.head}</span>
-            <span className="small">{split.tail}</span>
-          </div>
-          <div className="row muted num" style={{ marginTop: 14, fontSize: 14, flexWrap: 'wrap' }}>
-            {delta !== null && Math.abs(delta) >= 1 && (
-              <span className={`pill ${delta >= 0 ? 'pill-pos' : 'pill-neg'}`}>
-                {delta >= 0 ? <ArrowUp size={14} strokeWidth={2.4} /> : <ArrowDown size={14} strokeWidth={2.4} />}
-                {formatMoney(Math.abs(delta), currency, { decimals: 'none' })}
-              </span>
-            )}
-            <span>
-              {[
-                delta !== null && Math.abs(delta) >= 1 ? `${delta >= 0 ? 'de plus' : 'de moins'} qu’en ${MONTHS_LONG[month - 2]}` : '',
-                isCurrent && hasData && !negative && daysLeft > 0
-                  ? `soit ${formatMoney(m.netSavings / daysLeft, currency, { decimals: 'none' })} par jour jusqu’à la fin du mois`
-                  : '',
-              ]
-                .filter(Boolean)
-                .join(', ')}
-            </span>
-          </div>
-        </div>
-
-        {hasData ? (
-          <div className="flow">
-            <div className="row muted num" style={{ fontSize: 14, alignItems: 'baseline' }}>
-              <span className="grow">Revenus du mois</span>
-              <strong style={{ fontSize: 18, fontWeight: 600, color: 'var(--ink)' }}>{formatMoney(m.totalIncome, currency)}</strong>
-            </div>
-            <div className="flow-bar" aria-hidden="true">
-              <span style={{ width: pct(m.totalFixed), background: 'var(--accent)' }} />
-              <span style={{ width: pct(m.totalVariable), background: 'var(--lilac-bar)' }} />
-              {rest > 0 && <span style={{ flex: 1, background: 'var(--pos-bright)' }} />}
-            </div>
-            <div className="flow-legend num">
-              <button onClick={() => navigate('year')} style={legendBtn}>
-                <div className="k"><span className="dot" style={{ background: 'var(--accent)' }} />Charges fixes</div>
-                <div className="v">{formatMoney(m.totalFixed, currency)}</div>
-              </button>
-              <button onClick={() => navigate('operations')} style={legendBtn}>
-                <div className="k"><span className="dot" style={{ background: 'var(--lilac-bar)' }} />Dépenses courantes</div>
-                <div className="v">{formatMoney(m.totalVariable, currency)}</div>
-              </button>
-              <div>
-                <div className="k">
-                  <span className="dot" style={{ background: 'var(--pos-bright)' }} />
-                  Épargne{m.totalIncome > 0 ? `, ${Math.round(m.savingsRatePct)} %` : ''}
-                </div>
-                <div className="v" style={negative ? { color: 'var(--neg)' } : undefined}>{formatMoney(m.netSavings, currency)}</div>
+      <div className="dash-top">
+        {/* Le mois */}
+        <section className="card" style={{ padding: '24px 28px 18px' }}>
+          <div className="row" style={{ alignItems: 'flex-end', gap: 40, flexWrap: 'wrap' }}>
+            <div>
+              <div className="stat-k" style={{ fontSize: 14 }}>{!hasData ? 'Rien de saisi ce mois-ci' : negative ? 'Vous dépassez de' : 'Il vous reste'}</div>
+              <div className={`big-left num ${negative ? 'neg' : ''}`}>
+                {split.head}
+                <span className="tail">{split.tail}</span>
               </div>
             </div>
+            <div className="row num" style={{ gap: 30, paddingBottom: 6 }}>
+              <div>
+                <div className="stat-k">Reçu</div>
+                <div className="stat-v">{formatMoney(m.totalIncome, currency, { decimals: 'none' })}</div>
+              </div>
+              <div>
+                <div className="stat-k">Dépensé</div>
+                <div className="stat-v">{formatMoney(m.totalFixed + m.totalVariable, currency, { decimals: 'none' })}</div>
+              </div>
+              <div>
+                <div className="stat-k">Épargné</div>
+                <div className="stat-v">{m.totalIncome > 0 ? `${Math.round(m.savingsRatePct)} %` : '—'}</div>
+              </div>
+            </div>
+            <div className="grow" />
+            <div className="num" style={{ textAlign: 'right', paddingBottom: 6, fontSize: 13 }}>
+              {delta !== null && Math.abs(delta) >= 1 && (
+                <div style={{ fontWeight: 650, color: delta >= 0 ? 'var(--pos)' : 'var(--neg)' }}>
+                  {delta >= 0 ? '▲' : '▼'} {formatMoney(Math.abs(delta), currency, { decimals: 'none' })} {delta >= 0 ? 'de mieux' : 'de moins'} qu’en {MONTHS_LONG[month - 2]}
+                </div>
+              )}
+              {vsHabit !== null && Math.abs(vsHabit) >= 1 && (
+                <div className="muted" style={{ marginTop: 2 }}>
+                  {formatMoney(Math.abs(vsHabit), currency, { decimals: 'none' })} {vsHabit < 0 ? 'sous' : 'au-dessus de'} votre rythme habituel
+                </div>
+              )}
+            </div>
+          </div>
+
+          {hasDaily ? (
+            <>
+              <div className="daychart" onMouseLeave={() => setHover(null)}>
+                <svg viewBox="0 0 1000 170" preserveAspectRatio="none" aria-hidden="true">
+                  {habitPath && <path d={habitPath} fill="none" stroke="var(--ink-3)" strokeWidth="2" strokeDasharray="5 6" vectorEffect="non-scaling-stroke" />}
+                  {cumPath && (
+                    <>
+                      <path d={`${cumPath} L${xOf(shownDays - 1)} 170 L${xOf(0)} 170 Z`} fill="var(--accent-soft)" />
+                      <path d={cumPath} fill="none" stroke="var(--accent-ink)" strokeWidth="2.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+                    </>
+                  )}
+                </svg>
+                <div className="daybars" style={{ gridTemplateColumns: `repeat(${daysInMonth}, minmax(0, 1fr))` }}>
+                  {days.map((d, i) => {
+                    const future = isCurrent ? d.day > elapsed : isFuture;
+                    const h = d.fixed ? 120 : Math.max(4, Math.round((Math.min(d.total, scaleMax) / scaleMax) * 118));
+                    const cls = future ? 'future' : d.total === 0 ? 'zero' : d.fixed ? 'fixed' : d.total >= bigThreshold ? 'big' : '';
+                    return (
+                      <button
+                        key={d.day}
+                        className={`daybar ${cls} ${isCurrent && d.day === elapsed ? 'today' : ''}`}
+                        style={{ height: future || d.total === 0 ? 6 : h, animationDelay: `${i * 12}ms` }}
+                        aria-label={`${d.day} ${MONTHS_LONG[month - 1]} : ${formatMoney(d.total, currency)}`}
+                        onMouseEnter={() => setHover(i)}
+                        onFocus={() => setHover(i)}
+                        onBlur={() => setHover(null)}
+                        onClick={() => navigate('operations')}
+                      />
+                    );
+                  })}
+                </div>
+                {hover !== null && days[hover].total > 0 && (
+                  <div className="daytip num" style={{ left: `clamp(0px, calc(${((hover + 0.5) / daysInMonth) * 100}% - 125px), calc(100% - 250px))`, top: -8 }}>
+                    <div style={{ fontWeight: 750, marginBottom: 6 }}>
+                      {cap(WEEKDAY.format(new Date(year, month - 1, days[hover].day)))} {days[hover].day} {MONTHS_LONG[month - 1]}, {formatMoney(days[hover].total, currency)}
+                    </div>
+                    {days[hover].ops.slice(0, 4).map((o, k) => (
+                      <div key={k} className="row" style={{ gap: 6 }}>
+                        <span>{o.icon}</span>
+                        <span className="grow ellipsis">{o.label}</span>
+                        <strong style={{ fontWeight: 650 }}>{formatMoney(o.amount, currency)}</strong>
+                      </div>
+                    ))}
+                    {days[hover].ops.length > 4 && <div style={{ opacity: 0.7, marginTop: 2 }}>et {days[hover].ops.length - 4} autre(s)</div>}
+                  </div>
+                )}
+              </div>
+              <div className="daylabels num" style={{ gridTemplateColumns: `repeat(${daysInMonth}, minmax(0, 1fr))` }}>
+                {days.map((d) => {
+                  const dow = new Date(year, month - 1, d.day).getDay();
+                  return (
+                    <span key={d.day} className={isCurrent && d.day === elapsed ? 'td' : dow === 0 || dow === 6 ? 'we' : ''}>
+                      {d.day}
+                    </span>
+                  );
+                })}
+              </div>
+              <div className="legend">
+                <span><span className="dot" style={{ background: 'var(--bar-day)' }} />Dépenses du jour</span>
+                <span><span className="dot" style={{ background: 'var(--bar-fixed)' }} />Prélèvements</span>
+                <span><span className="dot" style={{ background: 'var(--bar-big)' }} />Grosse journée</span>
+                <span><span style={{ width: 14, height: 2, background: 'var(--accent-ink)', display: 'inline-block' }} />Cumul du mois</span>
+                {habitPath && <span><span style={{ width: 14, borderTop: '2px dashed var(--ink-3)', display: 'inline-block' }} />Votre rythme habituel</span>}
+              </div>
+            </>
+          ) : (
+            <>
+              {topSpend.length > 0 && (
+                <div style={{ marginTop: 22 }}>
+                  <div className="row" style={{ marginBottom: 10, fontSize: 13 }}>
+                    <span className="grow muted">Où part l’argent en {MONTHS_LONG[month - 1]}</span>
+                    <span className="faint num">{formatMoney(spentMonth, currency, { decimals: 'none' })} dépensés</span>
+                  </div>
+                  <div style={{ display: 'flex', height: 14, gap: 3, borderRadius: 6, overflow: 'hidden' }} aria-hidden="true">
+                    {topSpend.map((r, i) => (
+                      <span key={r.category.id} style={{ width: `${(r.months[month - 1].total / spentMonth) * 100}%`, background: SPEND_COLORS[i % SPEND_COLORS.length], transformOrigin: 'left', animation: 'barIn 0.7s cubic-bezier(0.2,0.8,0.2,1) both', animationDelay: `${i * 40}ms` }} />
+                    ))}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '10px 24px', marginTop: 16 }}>
+                    {topSpend.slice(0, 8).map((r, i) => (
+                      <button key={r.category.id} className="row num" style={{ ...rowBtn, gap: 10, fontSize: 14 }} onClick={() => navigate('year')} title="Voir dans l’année">
+                        <span className="dot" style={{ background: SPEND_COLORS[i % SPEND_COLORS.length] }} />
+                        <span style={{ fontFamily: 'var(--emoji)' }}>{catIcon(r.category)}</span>
+                        <span className="grow ellipsis" style={{ fontWeight: 550 }}>{r.category.name}</span>
+                        <strong style={{ fontWeight: 700 }}>{formatMoney(r.months[month - 1].total, currency, { decimals: 'none' })}</strong>
+                        <span className="faint" style={{ width: 38, textAlign: 'right', fontSize: 12 }}>{Math.round((r.months[month - 1].total / spentMonth) * 100)} %</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="well row" style={{ marginTop: 20, gap: 14, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 22, fontFamily: 'var(--emoji)' }}>📊</span>
+                <div className="grow" style={{ fontSize: 13 }}>
+                  <strong style={{ fontWeight: 650 }}>Le détail jour par jour apparaîtra ici</strong>
+                  <span className="muted"> dès que vous ajouterez des opérations datées (Ctrl K) ou importerez votre relevé.</span>
+                </div>
+                <button className="btn btn-sm" onClick={() => navigate('operations', { openImport: true })}>Importer un relevé</button>
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* À faire */}
+        <section className="card stack" style={{ gap: 10 }}>
+          <div className="card-head" style={{ marginBottom: 2 }}>
+            <h2 className="card-title">À faire</h2>
+            <span className="faint" style={{ fontSize: 13 }}>{shownTodos.length ? `${shownTodos.length} point${shownTodos.length > 1 ? 's' : ''}` : ''}</span>
+          </div>
+          {shownTodos.length === 0 ? (
+            <div className="todo">
+              <span className="ico sm">✅</span>
+              <div className="grow">
+                <div className="t">Tout est à jour</div>
+                <div className="s">Rien ne demande votre attention.</div>
+              </div>
+            </div>
+          ) : (
+            shownTodos.map((t) => (
+              <div key={t.key} className={`todo ${t.hot ? 'hot' : ''}`}>
+                <span className="ico sm" style={{ background: 'color-mix(in srgb, var(--ink) 8%, transparent)' }}>{t.icon}</span>
+                <div className="grow">
+                  <div className="t">{t.title}</div>
+                  <div className="s num">{t.sub}</div>
+                </div>
+                <button className="btn btn-ink btn-sm" onClick={t.run}>{t.cta}</button>
+              </div>
+            ))
+          )}
+          <div className="divider" style={{ margin: '6px 0' }} />
+          <div className="facts num">
+            <div>
+              <div className="v">{daysWithout ?? '—'}</div>
+              <div className="k">jour{daysWithout === 1 ? '' : 's'} sans dépense courante</div>
+            </div>
+            <div>
+              <div className="v">{elapsed > 0 && varTotal > 0 ? formatMoney(varTotal / elapsed, currency, { decimals: 'none' }) : '—'}</div>
+              <div className="k">dépensés par jour en moyenne</div>
+            </div>
+            <div>
+              <div className="v">{biggest && biggest.total > 0 ? formatMoney(biggest.total, currency, { decimals: 'none' }) : '—'}</div>
+              <div className="k">{biggest && biggest.total > 0 ? `plus grosse journée, le ${biggest.day}` : 'plus grosse journée'}</div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Enveloppes */}
+      <section>
+        <div className="row" style={{ alignItems: 'baseline', gap: 14, marginBottom: 12, flexWrap: 'wrap' }}>
+          <h2 className="section-title">Enveloppes</h2>
+          {envelopes.length > 0 && elapsed > 0 && elapsed < daysInMonth && (
+            <span className="faint" style={{ fontSize: 13 }}>Le trait marque où vous devriez en être aujourd’hui</span>
+          )}
+          <span className="grow" />
+          <button className="link-btn" onClick={() => navigate('rules')}>{envelopes.length ? 'Modifier les plafonds' : 'Fixer des plafonds'}</button>
+        </div>
+        {envelopes.length === 0 ? (
+          <div className="card empty">
+            <strong>Pas encore d’enveloppe</strong>
+            Donnez un plafond à vos dépenses courantes (courses, sorties…) : chaque enveloppe se vide au fil du mois.
+            <button className="btn btn-primary" onClick={() => navigate('rules')}>Fixer des plafonds</button>
           </div>
         ) : (
-          <div className="flow" style={{ gap: 10 }}>
-            <button className="btn btn-primary" onClick={() => openQuickAdd()}>
-              <Plus size={17} /> Ajouter une dépense ou un revenu
-            </button>
-            <div className="row">
-              <button className="btn grow" onClick={() => navigate('operations', { openImport: true })}>
-                <Upload size={16} /> Importer un relevé
-              </button>
-              <button
-                className="btn grow"
-                onClick={() =>
-                  run(async () => {
-                    const res = await callHost<ExcelImportResult>('excel.pickAndImport', { filePath: null, year, replace: false });
-                    if (res.cancelled || !res.settings || !res.snapshot) return;
-                    replaceAll(res.settings, res.snapshot);
-                    toast(`Excel importé : ${res.summary?.entriesImported ?? 0} montants.`);
-                  }, 'Import Excel')
-                }
-              >
-                <FileSpreadsheet size={16} /> Importer Excel
-              </button>
-            </div>
+          <div className="envs">
+            {envelopes.map((e, i) => {
+              const over = e.spent > e.cap;
+              const left = Math.max(0, e.cap - e.spent);
+              const fill = over ? 100 : Math.round((left / e.cap) * 100);
+              const color = over ? 'var(--neg)' : e.cat.color || 'var(--accent)';
+              return (
+                <button key={e.cat.id} className="env num" onClick={() => navigate('operations', { categoryId: e.cat.id })} title="Voir les opérations">
+                  <span className="liquid" style={{ height: `${fill}%`, background: `color-mix(in srgb, ${color} ${over ? 20 : 17}%, transparent)`, animationDelay: `${i * 60}ms` }} />
+                  <span className="surface" style={{ bottom: `${fill}%`, background: color }} />
+                  <span className="row" style={{ gap: 8 }}>
+                    <span style={{ fontSize: 22 }}>{catIcon(e.cat)}</span>
+                    <span className="grow ellipsis" style={{ fontSize: 15, fontWeight: 650 }}>{e.cat.name}</span>
+                    <span className={`pill ${e.pace[1]}`}>{e.pace[0]}</span>
+                  </span>
+                  <span className="grow" />
+                  <span className="amt" style={over ? { color: 'var(--neg)' } : undefined}>
+                    {over ? `−${formatMoney(e.spent - e.cap, currency, { decimals: 'none' })}` : formatMoney(left, currency, { decimals: 'none' })}
+                  </span>
+                  <span className="sub">
+                    {over
+                      ? `${formatMoney(e.spent, currency, { decimals: 'none' })} sur ${formatMoney(e.cap, currency, { decimals: 'none' })}`
+                      : `restent sur ${formatMoney(e.cap, currency, { decimals: 'none' })}`}
+                  </span>
+                  <span className="pace">
+                    <i style={{ width: `${Math.min(100, e.ratio * 100)}%`, background: color }} />
+                    {elapsed > 0 && elapsed < daysInMonth && <b style={{ left: `${timeFrac * 100}%` }} />}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
       </section>
 
-      <div className="dash-grid">
+      <div className="dash-bottom">
         <section className="card">
           <div className="card-head">
-            <h2 className="card-title">Budgets du mois</h2>
-            <button className="link-btn" onClick={() => navigate('rules')}>
-              {budgets.length ? 'Modifier les plafonds' : 'Fixer des plafonds'}
-            </button>
+            <h2 className="card-title">Dernières opérations</h2>
+            <button className="link-btn" onClick={() => navigate('operations')}>Tout voir</button>
           </div>
-          {budgets.length === 0 ? (
-            <div className="empty">
-              <strong>Aucun plafond défini</strong>
-              Fixez un montant maximum par catégorie : FinLocal vous prévient avant de le dépasser.
-            </div>
+          {recent.length === 0 ? (
+            <p className="faint" style={{ fontSize: 14 }}>
+              Aucune opération datée ce mois-ci. <button className="link-btn" onClick={() => openQuickAdd()}>Ajouter</button>
+            </p>
           ) : (
-            budgets.map((b) => {
-              const over = b.spent > b.cap;
-              const warn = !over && b.ratio >= 0.85;
+            recent.map((t) => {
+              const cat = catById.get(t.categoryId);
+              const v = signed(t);
               return (
-                <div className="budget-row" key={b.cat.id}>
-                  <button className="name" onClick={() => navigate('operations', { categoryId: b.cat.id })} title="Voir les opérations">
-                    <div style={{ fontSize: 15, fontWeight: 500 }}>{b.cat.name}</div>
-                    <div className="num" style={{ fontSize: 13, marginTop: 2, color: over ? 'var(--neg)' : 'var(--ink-3)', fontWeight: over ? 600 : 400 }}>
-                      {over ? `Dépassé de ${formatMoney(b.spent - b.cap, currency)}` : `Reste ${formatMoney(b.cap - b.spent, currency)}`}
-                    </div>
-                  </button>
-                  <div className="progress" aria-hidden="true">
-                    <span style={{ width: `${Math.min(100, b.ratio * 100)}%`, background: over ? 'var(--neg)' : warn ? 'var(--lilac-bar)' : 'var(--accent)' }} />
-                  </div>
-                  <div className="num" style={{ textAlign: 'right', fontSize: 15 }}>
-                    <strong style={{ fontWeight: 600 }}>{formatMoney(b.spent, currency, { decimals: 'auto' })}</strong>
-                    <span className="faint"> / {formatMoney(b.cap, currency, { decimals: 'auto' })}</span>
-                  </div>
-                </div>
+                <button key={t.id} className="list-row" style={rowBtn} onClick={() => navigate('operations', { transactionId: t.id })}>
+                  <span className="ico sm" style={{ background: sectionWash(cat?.section) }}>{catIcon(cat)}</span>
+                  <span className="grow">
+                    <span className="row" style={{ gap: 6 }}>
+                      <span className="ellipsis" style={{ fontSize: 14, fontWeight: 600 }}>{t.label || cat?.name}</span>
+                      {t.source === 'Recurring' && <span className="pill pill-accent" style={{ fontSize: 10, padding: '2px 7px' }}>🔁</span>}
+                    </span>
+                    <span className="faint" style={{ display: 'block', fontSize: 12 }}>{cat?.name}, {relativeDayLabel(t.date)}</span>
+                  </span>
+                  <span className="num" style={{ fontSize: 14, fontWeight: 700, color: v > 0 ? 'var(--pos)' : undefined }}>{formatMoney(v, currency, { sign: 'always' })}</span>
+                </button>
               );
             })
           )}
         </section>
 
-        <div className="stack" style={{ gap: 20 }}>
-          <section className="card">
-            <div className="card-head">
-              <h2 className="card-title">Le mois prochain</h2>
-              <button className="link-btn" onClick={() => navigate('rules')}>Échéances</button>
-            </div>
-            {upcoming.items.length === 0 ? (
-              <p className="faint" style={{ fontSize: 14, padding: '6px 0 4px' }}>
-                Aucun virement calculé ni paiement en plusieurs fois prévu.
-              </p>
-            ) : (
-              upcoming.items.map((u) => (
-                <div className="list-row" key={u.key}>
-                  <div className="when">{upcoming.label}</div>
-                  <div className="grow">
-                    <div style={{ fontSize: 15, fontWeight: 500 }}>{u.name}</div>
-                    <div className="faint" style={{ fontSize: 13 }}>{u.detail}</div>
-                  </div>
-                  <div className="num" style={{ fontSize: 15, fontWeight: 600 }}>{formatMoney(u.amount, currency)}</div>
-                </div>
-              ))
-            )}
-          </section>
-
-          <section className="card">
-            <div className="card-head">
-              <h2 className="card-title">Dernières opérations</h2>
-              <button className="link-btn" onClick={() => navigate('operations')}>Toutes les opérations</button>
-            </div>
-            {recent.length === 0 ? (
-              <p className="faint" style={{ fontSize: 14, padding: '6px 0 4px' }}>
-                Aucune opération datée ce mois-ci.{' '}
-                <button className="link-btn" onClick={() => openQuickAdd()}>Ajouter</button>
-              </p>
-            ) : (
-              recent.map((t) => {
-                const cat = catById.get(t.categoryId);
-                const income = cat?.section === 'income';
+        <section className="card">
+          <div className="card-head">
+            <h2 className="card-title">Objectifs</h2>
+            <button className="link-btn" onClick={() => navigate('goals')}>{goals.length ? 'Tout voir' : 'Créer'}</button>
+          </div>
+          {goals.length === 0 ? (
+            <p className="faint" style={{ fontSize: 14 }}>Mettez de l’argent de côté pour un projet et suivez votre progression ici.</p>
+          ) : (
+            <div className="stack" style={{ gap: 14 }}>
+              {goals.slice(0, 3).map((g) => {
+                const pct = Math.min(100, Math.round((g.saved / g.target) * 100));
                 return (
-                  <button
-                    key={t.id}
-                    className="op-row"
-                    style={{ padding: '0 8px', margin: '0 -8px', width: 'calc(100% + 16px)', minHeight: 52 }}
-                    onClick={() => navigate('operations', { transactionId: t.id })}
-                  >
-                    <span className={`avatar ${sectionTone(cat?.section ?? 'variable')}`} style={{ width: 36, height: 36 }}>
-                      {initialOf(t.label || cat?.name || '?')}
-                    </span>
-                    <span className="grow">
-                      <span className="label">{t.label || cat?.name}</span>
-                      <span className="meta">
-                        {cat?.name ?? 'Sans catégorie'}, {relativeDayLabel(t.date)}
-                      </span>
-                    </span>
-                    <span className="amt" style={income ? { color: 'var(--pos)' } : undefined}>
-                      {formatMoney(income ? t.amount : -t.amount, currency, { sign: 'always' })}
-                    </span>
-                  </button>
+                  <div key={g.id}>
+                    <div className="row num" style={{ fontSize: 14, gap: 10 }}>
+                      <span style={{ fontSize: 19 }}>{g.icon || '🎯'}</span>
+                      <span className="grow ellipsis" style={{ fontWeight: 600 }}>{g.name}</span>
+                      <strong style={{ fontWeight: 750 }}>{pct} %</strong>
+                    </div>
+                    <div className="progress" style={{ height: 6, margin: '8px 0 5px' }}>
+                      <span style={{ width: `${pct}%`, background: g.color }} />
+                    </div>
+                    <div className="faint num" style={{ fontSize: 12 }}>
+                      {formatMoney(g.saved, currency, { decimals: 'auto' })} sur {formatMoney(g.target, currency, { decimals: 'auto' })}
+                      {g.targetDate ? `, pour le ${formatShortDate(g.targetDate)}` : ''}
+                    </div>
+                  </div>
                 );
-              })
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="card">
+          <div className="card-head">
+            <h2 className="card-title">7 prochains jours</h2>
+            {upcoming.length > 0 && (
+              <span className="faint num" style={{ fontSize: 13 }}>{formatMoney(upcomingSigned, currency, { sign: 'always', decimals: 'none' })}</span>
             )}
-          </section>
-        </div>
+          </div>
+          {upcoming.length === 0 ? (
+            <p className="faint" style={{ fontSize: 14 }}>
+              Rien de prévu.{' '}
+              <button className="link-btn" onClick={() => navigate('goals')}>{recurring.length ? 'Voir les récurrences' : 'Automatiser vos prélèvements'}</button>
+            </p>
+          ) : (
+            upcoming.slice(0, 6).map((r) => {
+              const cat = catById.get(r.categoryId);
+              const d = new Date(r.nextDate + 'T00:00:00');
+              const income = cat?.section === 'income';
+              return (
+                <div key={r.id} className="list-row num" style={{ minHeight: 40 }}>
+                  <span className="when">{r.nextDate === todayIso ? 'Auj.' : `${WEEKDAY.format(d)} ${d.getDate()}`}</span>
+                  <span style={{ fontSize: 16 }}>{catIcon(cat)}</span>
+                  <span className="grow ellipsis" style={{ fontSize: 14, fontWeight: 600 }}>{r.name}</span>
+                  <strong style={{ fontSize: 14, fontWeight: 700, color: income ? 'var(--pos)' : undefined }}>
+                    {formatMoney(income ? r.amount : -r.amount, currency, { sign: 'always', decimals: 'auto' })}
+                  </strong>
+                </div>
+              );
+            })
+          )}
+        </section>
       </div>
     </div>
   );
 }
-
-const legendBtn: CSSProperties = { border: 0, background: 'none', padding: 0, textAlign: 'left', color: 'inherit' };

@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 
 namespace FinLocal.Core;
 
-public sealed class FinLocalDatabase
+public sealed partial class FinLocalDatabase
 {
     public string DbPath { get; }
     private readonly string _connectionString;
@@ -115,6 +115,7 @@ public sealed class FinLocalDatabase
             );
             """;
         cmd.ExecuteNonQuery();
+        EnsureExtraSchema(conn);
     }
 
     public bool HasAnyCategories()
@@ -330,6 +331,8 @@ public sealed class FinLocalDatabase
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
+            DELETE FROM recurring_items;
+            DELETE FROM savings_goals;
             DELETE FROM transfer_rule_items;
             DELETE FROM transfer_rules;
             DELETE FROM transactions;
@@ -405,8 +408,8 @@ public sealed class FinLocalDatabase
         using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = includeArchived
-            ? "SELECT id, name, section, group_name, sort_order, monthly_budget, default_monthly_amount, color, is_archived FROM categories ORDER BY section, sort_order, id"
-            : "SELECT id, name, section, group_name, sort_order, monthly_budget, default_monthly_amount, color, is_archived FROM categories WHERE is_archived = 0 ORDER BY section, sort_order, id";
+            ? "SELECT id, name, section, group_name, sort_order, monthly_budget, default_monthly_amount, color, is_archived, icon FROM categories ORDER BY section, sort_order, id"
+            : "SELECT id, name, section, group_name, sort_order, monthly_budget, default_monthly_amount, color, is_archived, icon FROM categories WHERE is_archived = 0 ORDER BY section, sort_order, id";
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
@@ -419,7 +422,8 @@ public sealed class FinLocalDatabase
                 MonthlyBudget: Convert.ToDecimal(r.GetDouble(5)),
                 DefaultMonthlyAmount: Convert.ToDecimal(r.GetDouble(6)),
                 Color: r.GetString(7),
-                IsArchived: r.GetInt32(8) != 0));
+                IsArchived: r.GetInt32(8) != 0,
+                Icon: r.GetString(9)));
         }
         return list;
     }
@@ -440,8 +444,8 @@ public sealed class FinLocalDatabase
 
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                INSERT INTO categories(name, section, group_name, sort_order, monthly_budget, default_monthly_amount, color, is_archived)
-                VALUES($n, $s, $g, $o, $b, $d, $c, $a);
+                INSERT INTO categories(name, section, group_name, sort_order, monthly_budget, default_monthly_amount, color, is_archived, icon)
+                VALUES($n, $s, $g, $o, $b, $d, $c, $a, $i);
                 SELECT last_insert_rowid();
                 """;
             cmd.Parameters.AddWithValue("$n", cat.Name.Trim());
@@ -452,6 +456,7 @@ public sealed class FinLocalDatabase
             cmd.Parameters.AddWithValue("$d", (double)cat.DefaultMonthlyAmount);
             cmd.Parameters.AddWithValue("$c", string.IsNullOrWhiteSpace(cat.Color) ? "#64748B" : cat.Color);
             cmd.Parameters.AddWithValue("$a", cat.IsArchived ? 1 : 0);
+            cmd.Parameters.AddWithValue("$i", (cat.Icon ?? "").Trim());
             var id = Convert.ToInt64(cmd.ExecuteScalar());
             return cat with { Id = id, SortOrder = sortOrder };
         }
@@ -461,7 +466,7 @@ public sealed class FinLocalDatabase
             cmd.CommandText = """
                 UPDATE categories
                 SET name = $n, section = $s, group_name = $g, sort_order = $o,
-                    monthly_budget = $b, default_monthly_amount = $d, color = $c, is_archived = $a
+                    monthly_budget = $b, default_monthly_amount = $d, color = $c, is_archived = $a, icon = $i
                 WHERE id = $id
                 """;
             cmd.Parameters.AddWithValue("$id", cat.Id);
@@ -473,6 +478,7 @@ public sealed class FinLocalDatabase
             cmd.Parameters.AddWithValue("$d", (double)cat.DefaultMonthlyAmount);
             cmd.Parameters.AddWithValue("$c", string.IsNullOrWhiteSpace(cat.Color) ? "#64748B" : cat.Color);
             cmd.Parameters.AddWithValue("$a", cat.IsArchived ? 1 : 0);
+            cmd.Parameters.AddWithValue("$i", (cat.Icon ?? "").Trim());
             cmd.ExecuteNonQuery();
             return cat;
         }
@@ -980,7 +986,7 @@ public sealed class FinLocalDatabase
         var categories = new List<CategoryRecord>();
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "SELECT id, name, section, group_name, sort_order, monthly_budget, default_monthly_amount, color, is_archived FROM categories WHERE is_archived = 0 ORDER BY section, sort_order, id";
+            cmd.CommandText = "SELECT id, name, section, group_name, sort_order, monthly_budget, default_monthly_amount, color, is_archived, icon FROM categories WHERE is_archived = 0 ORDER BY section, sort_order, id";
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
@@ -993,7 +999,8 @@ public sealed class FinLocalDatabase
                     MonthlyBudget: Convert.ToDecimal(r.GetDouble(5)),
                     DefaultMonthlyAmount: Convert.ToDecimal(r.GetDouble(6)),
                     Color: r.GetString(7),
-                    IsArchived: r.GetInt32(8) != 0));
+                    IsArchived: r.GetInt32(8) != 0,
+                    Icon: r.GetString(9)));
             }
         }
 

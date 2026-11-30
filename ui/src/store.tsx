@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
-import type { AppSettings, BootstrapPayload, OllamaStatus, UpdateCheckResult, YearSnapshot } from './types';
+import type { AppSettings, BootstrapPayload, OllamaStatus, RecurringItem, SavingsGoal, UpdateCheckResult, YearSnapshot } from './types';
 
-export type PageId = 'dashboard' | 'year' | 'operations' | 'rules' | 'analysis' | 'settings';
+export type PageId = 'dashboard' | 'year' | 'operations' | 'goals' | 'rules' | 'analysis' | 'settings';
 
 export type ToastKind = 'success' | 'error' | 'info';
 export interface ToastOptions {
@@ -51,6 +51,10 @@ export interface AppCtx {
   refreshOllama: () => Promise<void>;
   updateInfo: UpdateCheckResult | null;
   checkUpdates: (silent: boolean) => Promise<void>;
+  goals: SavingsGoal[];
+  setGoals: (g: SavingsGoal[]) => void;
+  recurring: RecurringItem[];
+  refreshRecurring: () => Promise<void>;
   /** Exécute une action hôte et affiche l’erreur en toast si besoin. */
   run: <T>(fn: () => Promise<T>, errorPrefix?: string) => Promise<T | undefined>;
 }

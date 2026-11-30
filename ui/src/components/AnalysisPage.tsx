@@ -4,7 +4,7 @@ import { callHost } from '../api';
 import { capitalize, formatMoney, MONTHS_LONG, MONTHS_SHORT } from '../format';
 import { lastElapsedMonth, useApp } from '../store';
 import type { ChatMessage } from '../types';
-import { MonthRibbon } from './MonthRibbon';
+import { MonthHeader } from './MonthHeader';
 
 const SUGGESTIONS = [
   'Fais-moi un bilan clair de ce mois-ci.',
@@ -118,8 +118,9 @@ export function AnalysisPage() {
   return (
     <div className="page">
       <header className="page-head">
-        <h1 className="page-title grow">Analyse</h1>
-        <MonthRibbon />
+        <div className="grow">
+          <MonthHeader kicker="Calculé sur votre ordinateur" />
+        </div>
       </header>
 
       <div className="dash-grid">
@@ -160,7 +161,7 @@ export function AnalysisPage() {
           <section className="card">
             <div className="card-head">
               <h2 className="card-title">Revenus et dépenses {year}</h2>
-              <span className="row faint" style={{ fontSize: 12, gap: 6 }}><span className="dot" style={{ background: 'var(--pos-soft)' }} />Revenus</span>
+              <span className="row faint" style={{ fontSize: 12, gap: 6 }}><span className="dot" style={{ background: 'color-mix(in srgb, var(--sec-income) 45%, transparent)' }} />Revenus</span>
               <span className="row faint" style={{ fontSize: 12, gap: 6 }}><span className="dot" style={{ background: 'var(--accent)' }} />Dépenses</span>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gap: 8, alignItems: 'end', paddingTop: 12 }}>
@@ -169,7 +170,7 @@ export function AnalysisPage() {
                 return (
                   <div key={i} className="stack" style={{ alignItems: 'center', gap: 8 }} title={`${capitalize(MONTHS_LONG[i])} : revenus ${formatMoney(x.totalIncome, currency)}, dépenses ${formatMoney(exp, currency)}`}>
                     <div className="row" style={{ height: 150, alignItems: 'flex-end', gap: 4 }}>
-                      <span style={{ width: 12, height: Math.max(3, (x.totalIncome / maxBar) * 150), borderRadius: '4px 4px 2px 2px', background: 'var(--pos-soft)' }} />
+                      <span style={{ width: 12, height: Math.max(3, (x.totalIncome / maxBar) * 150), borderRadius: '4px 4px 2px 2px', background: 'color-mix(in srgb, var(--sec-income) 45%, transparent)' }} />
                       <span style={{ width: 12, height: Math.max(3, (exp / maxBar) * 150), borderRadius: '4px 4px 2px 2px', background: 'var(--accent)', opacity: i + 1 > last ? 0.35 : 1 }} />
                     </div>
                     <span style={{ fontSize: 12, fontWeight: i + 1 === month ? 700 : 500, color: i + 1 === month ? 'var(--ink)' : 'var(--ink-3)' }}>{MONTHS_SHORT[i]}</span>
@@ -225,7 +226,10 @@ function Chat() {
   const [loading, setLoading] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), [messages, loading]);
+  useEffect(() => {
+    // scrollIntoView peut renvoyer une promesse dans les WebView2 récents : ne jamais la renvoyer à React.
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [messages, loading]);
 
   async function ask(q: string) {
     const question = q.trim();
@@ -257,7 +261,7 @@ function Chat() {
           </div>
         )}
         {messages.map((m, i) => (
-          <div key={i} className={`bubble ${m.role}`}>{m.content}</div>
+          <div key={i} className={`bubble ${m.role}`}>{m.role === 'assistant' ? <MiniMarkdown text={m.content} /> : m.content}</div>
         ))}
         {loading && <div className="bubble assistant faint">Réflexion…</div>}
         <div ref={endRef} />
@@ -276,5 +280,26 @@ function Chat() {
         </button>
       </form>
     </>
+  );
+}
+
+/** Rendu Markdown minimal et sûr (pas de HTML injecté) : titres, **gras**, listes à puces. */
+function MiniMarkdown({ text }: { text: string }) {
+  const inline = (line: string) =>
+    line.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
+      part.startsWith('**') && part.endsWith('**') ? <strong key={i}>{part.slice(2, -2)}</strong> : <span key={i}>{part}</span>
+    );
+  return (
+    <div style={{ whiteSpace: 'normal' }}>
+      {text.split(/\r?\n/).map((raw, i) => {
+        const line = raw.trimEnd();
+        if (!line.trim()) return <div key={i} style={{ height: 6 }} />;
+        const h = line.match(/^#{1,6}\s+(.*)$/);
+        if (h) return <div key={i} style={{ fontFamily: 'var(--display)', fontWeight: 700, fontSize: 16, margin: '4px 0 2px' }}>{inline(h[1])}</div>;
+        const li = line.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
+        if (li) return <div key={i} style={{ display: 'flex', gap: 8, paddingLeft: 4 }}><span style={{ opacity: 0.6 }}>•</span><span>{inline(li[1])}</span></div>;
+        return <div key={i}>{inline(line)}</div>;
+      })}
+    </div>
   );
 }

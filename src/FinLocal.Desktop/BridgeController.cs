@@ -48,6 +48,14 @@ public sealed class BridgeController
             "budget.copyMonth" => CopyMonth(p),
             "categories.upsert" => UpsertCategory(p),
             "categories.delete" => DeleteCategory(p),
+            "categories.all" => _db.GetAllCategories(),
+            "goals.list" => _db.GetGoals(),
+            "goals.upsert" => UpsertGoal(p),
+            "goals.adjust" => AdjustGoal(p),
+            "goals.delete" => DeleteGoal(p),
+            "recurring.list" => ListRecurring(),
+            "recurring.upsert" => UpsertRecurring(p),
+            "recurring.delete" => DeleteRecurring(p),
             "transactions.list" => ListTransactions(p),
             "transactions.add" => AddTransaction(p),
             "transactions.update" => UpdateTransaction(p),
@@ -81,6 +89,10 @@ public sealed class BridgeController
         var settings = _db.GetSettings();
         _onThemeChanged(settings.Theme);
 
+        var recurringGenerated = 0;
+        try { recurringGenerated = _db.GenerateDueRecurring(DateOnly.FromDateTime(DateTime.Today)); }
+        catch { /* une récurrence invalide ne doit jamais empêcher le démarrage */ }
+
         var desktopBudget = FindDesktopBudgetExcel();
         var hasCats = _db.HasAnyCategories();
         var snap = _db.GetYearSnapshot(settings.ActiveYear);
@@ -93,7 +105,8 @@ public sealed class BridgeController
             desktopBudgetPath = desktopBudget,
             hasCategories = hasCats,
             settings,
-            yearSnapshot = snap
+            yearSnapshot = snap,
+            recurringGenerated
         };
     }
 
@@ -152,6 +165,52 @@ public sealed class BridgeController
         var year = GetInt(p, "year", DateTime.Today.Year);
         _db.DeleteCategory(id);
         return _db.GetYearSnapshot(year);
+    }
+
+    private object UpsertGoal(JsonElement p)
+    {
+        var goal = p.GetProperty("goal").Deserialize<SavingsGoalRecord>(JsonOpts)
+                   ?? throw new InvalidOperationException("Objectif invalide.");
+        _db.UpsertGoal(goal);
+        return _db.GetGoals();
+    }
+
+    private object AdjustGoal(JsonElement p)
+    {
+        _db.AdjustGoal(p.GetProperty("id").GetInt64(), p.GetProperty("delta").GetDecimal());
+        return _db.GetGoals();
+    }
+
+    private object DeleteGoal(JsonElement p)
+    {
+        _db.DeleteGoal(p.GetProperty("id").GetInt64());
+        return _db.GetGoals();
+    }
+
+    private object ListRecurring()
+    {
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        return _db.GetRecurring().Select(r => new
+        {
+            r.Id, r.Name, r.CategoryId, r.Amount, r.Frequency, r.DayOfMonth, r.MonthOfYear, r.StartDate, r.IsActive, r.LastGenerated,
+            NextDate = r.IsActive ? FinLocalDatabase.NextOccurrence(r, today)?.ToString("yyyy-MM-dd") : null
+        }).ToList();
+    }
+
+    private object UpsertRecurring(JsonElement p)
+    {
+        var item = p.GetProperty("item").Deserialize<RecurringRecord>(JsonOpts)
+                   ?? throw new InvalidOperationException("Récurrence invalide.");
+        var year = GetInt(p, "year", DateTime.Today.Year);
+        _db.UpsertRecurring(item);
+        var generated = _db.GenerateDueRecurring(DateOnly.FromDateTime(DateTime.Today));
+        return new { items = ListRecurring(), generated, snapshot = _db.GetYearSnapshot(year) };
+    }
+
+    private object DeleteRecurring(JsonElement p)
+    {
+        _db.DeleteRecurring(p.GetProperty("id").GetInt64());
+        return ListRecurring();
     }
 
     private object ListTransactions(JsonElement p)

@@ -12,8 +12,9 @@ import {
   type QuickAddPrefill,
   type ToastOptions,
 } from './store';
-import type { AppSettings, BootstrapPayload, OllamaStatus, UpdateCheckResult, YearSnapshot } from './types';
-import { NAV, Sidebar } from './components/Sidebar';
+import type { AppSettings, BootstrapPayload, OllamaStatus, RecurringItem, SavingsGoal, UpdateCheckResult, YearSnapshot } from './types';
+import { NAV, Rail } from './components/Rail';
+import { GoalsPage } from './components/GoalsPage';
 import { anyModalOpen, isTyping, Modal } from './components/ui';
 import { DashboardPage } from './components/DashboardPage';
 import { YearPage } from './components/YearPage';
@@ -46,6 +47,8 @@ export function App() {
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [fatal, setFatal] = useState<string | null>(null);
+  const [goals, setGoals] = useState<SavingsGoal[]>([]);
+  const [recurring, setRecurring] = useState<RecurringItem[]>([]);
   const toastSeq = useRef(0);
   const settingsRef = useRef<AppSettings | null>(null);
   settingsRef.current = settings;
@@ -113,10 +116,22 @@ export function App() {
     [toast]
   );
 
+  const refreshRecurring = useCallback(async () => {
+    try {
+      setRecurring(await callHost<RecurringItem[]>('recurring.list'));
+    } catch {
+      /* hôte indisponible */
+    }
+  }, []);
+
   useEffect(() => {
     (async () => {
       try {
         const b = await callHost<BootstrapPayload>('app.bootstrap');
+        callHost<SavingsGoal[]>('goals.list').then(setGoals).catch(() => undefined);
+        refreshRecurring();
+        if (b.recurringGenerated && b.recurringGenerated > 0)
+          window.setTimeout(() => toast(`${b.recurringGenerated} opération(s) récurrente(s) ajoutée(s) automatiquement.`, { kind: 'info' }), 600);
         setBoot(b);
         setSettings(b.settings);
         setSnapshot(b.yearSnapshot);
@@ -131,7 +146,7 @@ export function App() {
     })();
     const timer = window.setInterval(() => checkUpdates(true), UPDATE_RECHECK_MS);
     return () => window.clearInterval(timer);
-  }, [refreshOllama, checkUpdates]);
+  }, [refreshOllama, checkUpdates, refreshRecurring, toast]);
 
   const saveSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
@@ -187,7 +202,7 @@ export function App() {
         if (cur) saveSettings({ theme: cur.theme === 'dark' ? 'light' : 'dark' });
         return;
       }
-      if (e.altKey && !e.ctrlKey && /^[1-6]$/.test(e.key)) {
+      if (e.altKey && !e.ctrlKey && /^[1-7]$/.test(e.key)) {
         e.preventDefault();
         const idx = Number(e.key) - 1;
         navigate(idx < NAV.length ? NAV[idx].id : 'settings');
@@ -234,9 +249,13 @@ export function App() {
       refreshOllama,
       updateInfo,
       checkUpdates,
+      goals,
+      setGoals,
+      recurring,
+      refreshRecurring,
       run,
     };
-  }, [boot, settings, snapshot, month, changeYear, saveSettings, navigate, navState, toast, confirm, ollama, refreshOllama, updateInfo, checkUpdates, run]);
+  }, [boot, settings, snapshot, month, changeYear, saveSettings, navigate, navState, toast, confirm, ollama, refreshOllama, updateInfo, checkUpdates, run, goals, recurring, refreshRecurring]);
 
   const overBudgetCount = useMemo(() => {
     if (!snapshot) return 0;
@@ -268,11 +287,12 @@ export function App() {
   return (
     <AppContext.Provider value={ctx}>
       <div className="shell">
-        <Sidebar page={page} alerts={overBudgetCount} />
+        <Rail page={page} alerts={overBudgetCount} />
         <div className="main">
           {page === 'dashboard' && <DashboardPage />}
           {page === 'year' && <YearPage />}
           {page === 'operations' && <OperationsPage />}
+          {page === 'goals' && <GoalsPage />}
           {page === 'rules' && <RulesPage />}
           {page === 'analysis' && <AnalysisPage />}
           {page === 'settings' && <SettingsPage />}

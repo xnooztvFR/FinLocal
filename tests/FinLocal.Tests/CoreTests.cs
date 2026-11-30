@@ -273,4 +273,54 @@ public sealed class CoreTests : IDisposable
         var r = NaturalLanguageParser.ParseOffline("2 pizzas 28$ resto", cats, new DateOnly(2026, 11, 29));
         Assert.Equal(28m, r.Amount);
     }
+
+    [Fact]
+    public void Recurring_GeneratesDueOccurrencesOnce_AndClampsShortMonths()
+    {
+        var db = CreateDb("recurring.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var rent = db.GetCategories().First(c => c.Section == CategorySection.Fixed);
+
+        var item = db.UpsertRecurring(new RecurringRecord(0, "Loyer", rent.Id, 950m, "monthly", 31, 1, "2026-01-15", true, null));
+        var today = new DateOnly(2026, 4, 10);
+
+        // 31 janv., 28 févr. (jour limité), 31 mars : avril pas encore échu
+        Assert.Equal(3, db.GenerateDueRecurring(today));
+        Assert.Equal(0, db.GenerateDueRecurring(today));
+
+        var feb = db.GetTransactions(2026, 2, rent.Id).Single();
+        Assert.Equal("2026-02-28", feb.Date);
+        Assert.Equal("Recurring", feb.Source);
+        Assert.Equal(new DateOnly(2026, 4, 30), FinLocalDatabase.NextOccurrence(item, today));
+
+        var yearly = db.UpsertRecurring(new RecurringRecord(0, "Assurance", rent.Id, 420m, "yearly", 12, 3, "2026-01-01", true, null));
+        Assert.Equal(1, db.GenerateDueRecurring(new DateOnly(2026, 4, 10)));
+        Assert.Equal(new DateOnly(2027, 3, 12), FinLocalDatabase.NextOccurrence(yearly, new DateOnly(2026, 4, 10)));
+    }
+
+    [Fact]
+    public void Goals_UpsertAdjustAndNeverGoBelowZero()
+    {
+        var db = CreateDb("goals.db");
+        var g = db.UpsertGoal(new SavingsGoalRecord(0, "Vacances", "🏖️", "#0EA5E9", 1500m, 200m, "2027-07-01", 0));
+        Assert.Equal(1500m, g.Target);
+
+        g = db.AdjustGoal(g.Id, 120.50m);
+        Assert.Equal(320.50m, g.Saved);
+        g = db.AdjustGoal(g.Id, -1000m);
+        Assert.Equal(0m, g.Saved);
+
+        db.DeleteGoal(g.Id);
+        Assert.Empty(db.GetGoals());
+    }
+
+    [Fact]
+    public void CategoryIcon_RoundTrips()
+    {
+        var db = CreateDb("icon.db");
+        var c = db.UpsertCategory(new CategoryRecord(0, "Courses", CategorySection.Variable, "", 0, 0, 0, "#8B5CF6", false, "🛒"));
+        Assert.Equal("🛒", db.GetCategories().Single(x => x.Id == c.Id).Icon);
+        db.UpsertCategory(c with { Icon = "🥖" });
+        Assert.Equal("🥖", db.GetYearSnapshot(2026).Categories.Single(x => x.Id == c.Id).Icon);
+    }
 }

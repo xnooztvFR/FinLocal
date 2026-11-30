@@ -9,7 +9,7 @@
     <StartupObject>FinLocal.Desktop.Program</StartupObject>
     <AssemblyName>FinLocal</AssemblyName>
     <RootNamespace>FinLocal.Desktop</RootNamespace>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
     <Product>FinLocal</Product>
     <Company>FinLocal</Company>
     <Description>Gestionnaire de finances personnelles 100% local</Description>

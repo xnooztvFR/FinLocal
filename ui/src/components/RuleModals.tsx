@@ -5,6 +5,8 @@ import { capitalize, evalSimpleAmount, formatMoney, MONTHS_LONG, MONTHS_SHORT, s
 import { useApp } from '../store';
 import type { InstallmentPlanRecord, TransferRuleRecord, YearSnapshot } from '../types';
 import { Modal } from './ui';
+import { Select } from './Select';
+import { categoryOptions } from '../categories';
 
 export function multiplierLead(mult: number): string {
   const r = Math.round(mult * 10000) / 10000;
@@ -247,14 +249,10 @@ export function InstallmentModal({ onClose }: { onClose: () => void }) {
           Premier paiement
           <input className="input num" type="month" value={start} onChange={(e) => setStart(e.target.value)} />
         </label>
-        <label className="field">
+        <div className="field">
           Catégorie
-          <select className="select" value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
-            {expenseCats.map((c) => (
-              <option key={c.id} value={c.id}>{c.name}</option>
-            ))}
-          </select>
-        </label>
+          <Select<number> ariaLabel="Catégorie" value={categoryId} onChange={setCategoryId} options={categoryOptions(expenseCats)} />
+        </div>
       </div>
       <label className="field">
         Note (facultatif)

@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { FileSpreadsheet, Sparkles, SquarePen } from 'lucide-react';
 import { callHost } from '../api';
-import { CURRENCIES } from '../format';
+import { CURRENCIES, currencySymbol } from '../format';
+import { Select } from './Select';
 import { useApp } from '../store';
 import type { AppSettings, ExcelImportResult, YearSnapshot } from '../types';
 import { Modal } from './ui';
@@ -75,11 +76,7 @@ export function OnboardingModal() {
         </label>
         <label className="field">
           Devise
-          <select className="select" value={cur} onChange={(e) => setCur(e.target.value)}>
-            {CURRENCIES.map((c) => (
-              <option key={c.code} value={c.code}>{c.code}, {c.name}</option>
-            ))}
-          </select>
+          <Select<string> ariaLabel="Devise" value={cur} onChange={setCur} searchable options={CURRENCIES.map((c) => ({ value: c.code, label: `${c.code}, ${c.name}`, icon: currencySymbol(c.code) }))} />
         </label>
       </div>
       <div className="stack" style={{ gap: 8 }}>

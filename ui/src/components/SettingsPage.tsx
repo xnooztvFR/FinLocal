@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Archive, ArchiveRestore, Download, FolderOpen, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { callHost } from '../api';
 import { CURRENCIES, currencySymbol, formatMoney, sectionColorVar, sectionLabel } from '../format';
@@ -6,6 +6,8 @@ import { useApp } from '../store';
 import type { AppSettings, CategoryRecord, ExcelImportResult, YearSnapshot } from '../types';
 import { CategoryModal, emptyCategory } from './CategoryModal';
 import { Segmented, Switch } from './ui';
+import { Select } from './Select';
+import { catIcon, sectionWash } from '../categories';
 
 const SECTIONS = [
   { id: 'general', label: 'Général' },
@@ -127,8 +129,12 @@ export function SettingsPage() {
     setChecking(false);
   }
 
-  const cats = snapshot.categories.filter((c) => showArchived || !c.isArchived);
-  const archivedCount = snapshot.categories.filter((c) => c.isArchived).length;
+  const [allCats, setAllCats] = useState<CategoryRecord[]>(snapshot.categories);
+  useEffect(() => {
+    callHost<CategoryRecord[]>('categories.all').then(setAllCats).catch(() => setAllCats(snapshot.categories));
+  }, [snapshot]);
+  const cats = allCats.filter((c) => showArchived || !c.isArchived);
+  const archivedCount = allCats.filter((c) => c.isArchived).length;
 
   return (
     <div className="page">
@@ -223,7 +229,7 @@ export function SettingsPage() {
                   .filter((c) => c.section === s)
                   .map((c) => (
                     <div className="cat-line" key={c.id} style={c.isArchived ? { opacity: 0.55 } : undefined}>
-                      <span className="dot" style={{ background: c.color || sectionColorVar(s), borderRadius: '50%', width: 10, height: 10 }} />
+                      <span className="ico sm" style={{ background: sectionWash(c.section) }}>{catIcon(c)}</span>
                       <span className="grow" style={{ fontSize: 15, fontWeight: 500 }}>
                         {c.name}
                         {c.isArchived && <span className="faint" style={{ fontSize: 13, fontWeight: 400 }}> (archivée)</span>}
@@ -341,19 +347,17 @@ export function SettingsPage() {
                       <strong>Modèle</strong>
                       <span>qwen2.5:7b est rapide, qwen2.5:14b plus précis.</span>
                     </div>
-                    <select
-                      className="select"
-                      value={settings.ollamaModel}
-                      onChange={async (e) => {
-                        await saveSettings({ ollamaModel: e.target.value });
-                        refreshOllama();
-                      }}
-                    >
-                      {!ollama.installedModels.includes(settings.ollamaModel) && <option value={settings.ollamaModel}>{settings.ollamaModel || 'Choisir'}</option>}
-                      {ollama.installedModels.map((m) => (
-                        <option key={m} value={m}>{m}</option>
-                      ))}
-                    </select>
+                    <div style={{ width: 260 }}>
+                      <Select<string>
+                        ariaLabel="Modèle"
+                        value={settings.ollamaModel}
+                        onChange={async (v) => {
+                          await saveSettings({ ollamaModel: v });
+                          refreshOllama();
+                        }}
+                        options={ollama.installedModels.map((m) => ({ value: m, label: m, icon: '🧠' }))}
+                      />
+                    </div>
                   </div>
                 )}
               </>

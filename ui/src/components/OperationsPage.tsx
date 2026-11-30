@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, FileText, Search, Upload } from 'lucide-react';
+import { Copy, FileText, Repeat2, Search, Upload } from 'lucide-react';
 import { callHost } from '../api';
 import {
   capitalize,
@@ -8,8 +8,6 @@ import {
   formatFullDate,
   formatMoney,
   MONTHS_LONG,
-  sectionLabel,
-  sectionTone,
   sourceLabel,
   todayIso,
   toEditable,
@@ -17,8 +15,11 @@ import {
 import { useApp } from '../store';
 import type { CategoryRecord, TransactionRecord, YearSnapshot } from '../types';
 import { ImportCsvModal } from './ImportCsvModal';
-import { MonthRibbon } from './MonthRibbon';
-import { initialOf, isTyping, Segmented } from './ui';
+import { MonthHeader } from './MonthHeader';
+import { isTyping, Segmented } from './ui';
+import { Select } from './Select';
+import { RecurringModal } from './GoalsPage';
+import { catIcon, categoryOptions, sectionWash } from '../categories';
 
 type Kind = 'all' | 'expense' | 'income';
 
@@ -151,8 +152,12 @@ export function OperationsPage() {
   return (
     <div className="page page-fixed">
       <header className="page-head">
-        <h1 className="page-title grow">Opérations</h1>
-        <MonthRibbon />
+        <div className="grow">
+          <MonthHeader kicker={`${list.filter((t) => !t.isMonthlyBase).length} opérations ce mois-ci`} />
+        </div>
+        <button className="btn btn-primary" onClick={() => setImportOpen(true)}>
+          <Upload size={16} /> Importer un relevé
+        </button>
       </header>
 
       <div className="row" style={{ flexWrap: 'wrap' }}>
@@ -171,29 +176,31 @@ export function OperationsPage() {
             { value: 'income', label: 'Revenus' },
           ]}
         />
-        <select className="select" style={{ border: 0 }} aria-label="Catégorie" value={catFilter} onChange={(e) => setCatFilter(Number(e.target.value))}>
-          <option value={0}>Toutes les catégories</option>
-          <CategoryOptions cats={snapshot.categories} />
-        </select>
-        <button className="btn btn-surface" onClick={() => setImportOpen(true)}>
-          <Upload size={16} /> Importer un relevé
-        </button>
+        <div style={{ width: 290 }}>
+          <Select<number>
+            ariaLabel="Catégorie"
+            value={catFilter}
+            onChange={setCatFilter}
+            searchable
+            options={[{ value: 0, label: 'Toutes les catégories', icon: '🗂️' }, ...categoryOptions(snapshot.categories)]}
+          />
+        </div>
       </div>
 
       <div className="ops-layout">
         <section className="ops-list" aria-label="Liste des opérations">
           <div className="ops-stats num">
-            <div>
-              <div className="k">Dépensé</div>
+            <div style={{ background: 'var(--neg-soft)' }}>
+              <div className="k" style={{ color: 'var(--neg)' }}>Dépensé</div>
               <div className="v">{formatMoney(spent, currency)}</div>
             </div>
-            <div>
-              <div className="k">Reçu</div>
-              <div className="v pos">{formatMoney(received, currency)}</div>
+            <div style={{ background: 'var(--pos-soft)' }}>
+              <div className="k" style={{ color: 'var(--pos)' }}>Reçu</div>
+              <div className="v">{formatMoney(received, currency)}</div>
             </div>
-            <div>
-              <div className="k">Opérations</div>
-              <div className="v">{filtered.length}</div>
+            <div style={{ background: 'var(--accent-soft)' }}>
+              <div className="k" style={{ color: 'var(--accent-ink)' }}>Solde</div>
+              <div className="v">{formatMoney(received - spent, currency, { sign: 'always' })}</div>
             </div>
             <div className="grow" />
             <label className="row faint" style={{ fontSize: 13, gap: 8, cursor: 'pointer' }}>
@@ -240,9 +247,12 @@ export function OperationsPage() {
                         aria-pressed={t.id === selectedId}
                         onClick={() => setSelectedId(t.id === selectedId ? null : t.id)}
                       >
-                        <span className={`avatar ${sectionTone(cat?.section ?? 'variable')}`}>{initialOf(t.label || cat?.name || '?')}</span>
+                        <span className="ico" style={{ background: sectionWash(cat?.section) }}>{catIcon(cat)}</span>
                         <span className="grow">
-                          <span className="label">{t.label || cat?.name || 'Sans libellé'}</span>
+                          <span className="label">
+                            <span className="ellipsis">{t.label || cat?.name || 'Sans libellé'}</span>
+                            {t.source === 'Recurring' && <span className="pill pill-accent" style={{ fontSize: 11 }}>🔁 Récurrente</span>}
+                          </span>
                           <span className="meta">
                             {cat?.name ?? 'Catégorie supprimée'}
                             {t.isMonthlyBase ? ', montant libre' : t.installmentPlanId ? ', paiement en plusieurs fois' : ''}
@@ -282,24 +292,6 @@ export function OperationsPage() {
   );
 }
 
-function CategoryOptions({ cats }: { cats: CategoryRecord[] }) {
-  return (
-    <>
-      {(['income', 'fixed', 'variable'] as const).map((s) => (
-        <optgroup key={s} label={sectionLabel(s)}>
-          {cats
-            .filter((c) => c.section === s && !c.isArchived)
-            .map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-        </optgroup>
-      ))}
-    </>
-  );
-}
-
 function MonthBreakdown({ list, onPick }: { list: TransactionRecord[]; onPick: (catId: number) => void }) {
   const { snapshot, currency, month } = useApp();
   const rows = snapshot.rows
@@ -320,6 +312,7 @@ function MonthBreakdown({ list, onPick }: { list: TransactionRecord[]; onPick: (
       {rows.map((r) => (
         <button key={r.category.id} onClick={() => onPick(r.category.id)} style={{ border: 0, background: 'none', padding: 0, textAlign: 'left' }} title="Filtrer sur cette catégorie">
           <div className="row num" style={{ fontSize: 14, marginBottom: 6 }}>
+            <span style={{ fontFamily: 'var(--emoji)' }}>{catIcon(r.category)}</span>
             <span className="grow" style={{ fontWeight: 500 }}>{r.category.name}</span>
             <strong style={{ fontWeight: 600 }}>{formatMoney(r.months[month - 1].total, currency)}</strong>
           </div>
@@ -361,6 +354,7 @@ function DetailPanel({
   const [categoryId, setCategoryId] = useState(tx.categoryId);
   const [date, setDate] = useState(tx.date.slice(0, 10));
   const [busy, setBusy] = useState(false);
+  const [repeat, setRepeat] = useState(false);
 
   const parsed = evalSimpleAmount(amount);
   const newCat = snapshot.categories.find((c) => c.id === categoryId);
@@ -407,9 +401,9 @@ function DetailPanel({
     return (
       <aside className="op-detail" aria-label="Détail">
         <div className="row" style={{ gap: 14 }}>
-          <span className={`avatar ${sectionTone(cat?.section ?? 'variable')}`} style={{ width: 48, height: 48, fontSize: 18 }}>{initialOf(cat?.name ?? '?')}</span>
+          <span className="ico lg" style={{ background: sectionWash(cat?.section) }}>{catIcon(cat)}</span>
           <div className="grow">
-            <div className="num" style={{ fontSize: 30, fontWeight: 600, letterSpacing: '-0.03em' }}>{formatMoney(income ? tx.amount : -tx.amount, currency)}</div>
+            <div className="detail-amount num">{formatMoney(income ? tx.amount : -tx.amount, currency)}</div>
             <div className="faint" style={{ fontSize: 14 }}>{cat?.name}, {MONTHS_LONG[tx.month - 1]}</div>
           </div>
         </div>
@@ -433,9 +427,9 @@ function DetailPanel({
       }}
     >
       <div className="row" style={{ gap: 14 }}>
-        <span className={`avatar ${sectionTone(newCat?.section ?? 'variable')}`} style={{ width: 48, height: 48, fontSize: 18 }}>{initialOf(label || newCat?.name || '?')}</span>
+        <span className="ico lg" style={{ background: sectionWash(newCat?.section) }}>{catIcon(newCat)}</span>
         <div className="grow">
-          <div className="num" style={{ fontSize: 30, fontWeight: 600, letterSpacing: '-0.03em', color: income ? 'var(--pos)' : undefined }}>
+          <div className="detail-amount num" style={{ color: income ? 'var(--pos)' : undefined }}>
             {parsed !== null ? formatMoney(income ? parsed : -parsed, currency, { sign: 'always' }) : '—'}
           </div>
           <div className="faint" style={{ fontSize: 14 }}>{/^\d{4}-\d{2}-\d{2}$/.test(date) ? formatFullDate(date) : ''}</div>
@@ -456,22 +450,17 @@ function DetailPanel({
           <input className="input num" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </label>
       </div>
-      <label className="field">
+      <div className="field">
         Catégorie
-        <select className="select" value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
-          {!cat && <option value={0}>Choisir…</option>}
-          <optgroup label="Dépenses">
-            {expenseCats.map((c) => (
-              <option key={c.id} value={c.id}>{c.name}</option>
-            ))}
-          </optgroup>
-          <optgroup label="Revenus">
-            {incomeCats.map((c) => (
-              <option key={c.id} value={c.id}>{c.name}</option>
-            ))}
-          </optgroup>
-        </select>
-      </label>
+        <Select<number> ariaLabel="Catégorie" value={categoryId} onChange={setCategoryId} options={categoryOptions([...expenseCats, ...incomeCats])} />
+      </div>
+
+      {tx.source !== 'Recurring' && (
+        <button className="btn btn-soft" style={{ justifyContent: 'flex-start' }} onClick={() => setRepeat(true)}>
+          <Repeat2 size={16} /> Répéter chaque mois
+          <span className="faint" style={{ marginLeft: 'auto', fontWeight: 500, fontSize: 13 }}>le {Number(date.slice(8, 10)) || ''}</span>
+        </button>
+      )}
 
       <div className="well row muted" style={{ fontSize: 13, lineHeight: 1.45, alignItems: 'flex-start' }}>
         <FileText size={16} style={{ flex: 'none', marginTop: 1 }} />
@@ -492,6 +481,20 @@ function DetailPanel({
           Enregistrer
         </button>
       </div>
+      {repeat && (
+        <RecurringModal
+          initial={null}
+          prefill={{ name: label || cat?.name || '', categoryId, amount: parsed ?? tx.amount, frequency: 'monthly', dayOfMonth: Number(date.slice(8, 10)) || 1, startDate: nextDay(date) }}
+          onClose={() => setRepeat(false)}
+        />
+      )}
     </aside>
   );
+}
+
+/** Lendemain d’une date ISO : la récurrence démarre après l’opération d’origine pour ne pas la dupliquer. */
+function nextDay(iso: string): string {
+  const d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }

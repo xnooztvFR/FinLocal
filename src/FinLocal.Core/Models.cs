@@ -16,7 +16,8 @@ public sealed record CategoryRecord(
     decimal MonthlyBudget,
     decimal DefaultMonthlyAmount,
     string Color,
-    bool IsArchived);
+    bool IsArchived,
+    string Icon = "");
 
 public sealed record TransactionRecord(
     long Id,
@@ -143,3 +144,30 @@ public sealed record OllamaStatus(
     string? Error);
 
 public sealed record ChatMessageDto(string Role, string Content);
+
+/// <summary>Objectif d'épargne : montant visé, montant déjà mis de côté, échéance facultative.</summary>
+public sealed record SavingsGoalRecord(
+    long Id,
+    string Name,
+    string Icon,
+    string Color,
+    decimal Target,
+    decimal Saved,
+    string? TargetDate,
+    int SortOrder);
+
+/// <summary>
+/// Opération récurrente (salaire, loyer, abonnement…) générée automatiquement en transaction datée
+/// à chaque échéance. Frequency : "monthly" ou "yearly".
+/// </summary>
+public sealed record RecurringRecord(
+    long Id,
+    string Name,
+    long CategoryId,
+    decimal Amount,
+    string Frequency,
+    int DayOfMonth,
+    int MonthOfYear,
+    string StartDate,
+    bool IsActive,
+    string? LastGenerated);

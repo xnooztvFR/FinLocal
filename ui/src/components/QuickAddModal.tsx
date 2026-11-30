@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Sparkles } from 'lucide-react';
 import { callHost } from '../api';
-import { defaultDateFor, evalSimpleAmount, formatMoney, MONTHS_LONG, sectionLabel, toEditable } from '../format';
+import { defaultDateFor, evalSimpleAmount, formatMoney, MONTHS_LONG, toEditable } from '../format';
+import { Select } from './Select';
+import { categoryOptions } from '../categories';
 import { useApp, type QuickAddPrefill } from '../store';
 import type { ParsedQuickEntry, TransactionRecord, YearSnapshot } from '../types';
 
@@ -23,7 +25,9 @@ export function QuickAddModal({ prefill, onClose }: { prefill: QuickAddPrefill; 
   const inputRef = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
 
-  useEffect(() => inputRef.current?.focus(), []);
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -155,10 +159,11 @@ export function QuickAddModal({ prefill, onClose }: { prefill: QuickAddPrefill; 
 
         <div style={{ padding: '18px 28px 22px' }}>
           <div className="qa-fields">
-            <label className="qa-field">
+            <label className="field">
               Montant
               <input
-                className="amount"
+                className="input num"
+                style={{ fontFamily: 'var(--display)', fontSize: 20, fontWeight: 700 }}
                 inputMode="decimal"
                 value={amountStr}
                 placeholder="0,00"
@@ -166,29 +171,26 @@ export function QuickAddModal({ prefill, onClose }: { prefill: QuickAddPrefill; 
                 onKeyDown={onEnter}
               />
             </label>
-            <label className="qa-field">
+            <div className="field">
               Catégorie
-              <select value={categoryId} onChange={(e) => setOv({ ...ov, categoryId: Number(e.target.value) })} style={!categoryId ? { color: 'var(--neg)' } : undefined}>
-                <option value={0}>À choisir</option>
-                {(['variable', 'fixed', 'income'] as const).map((s) => (
-                  <optgroup key={s} label={sectionLabel(s)}>
-                    {snapshot.categories
-                      .filter((c) => c.section === s && !c.isArchived)
-                      .map((c) => (
-                        <option key={c.id} value={c.id}>{c.name}</option>
-                      ))}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
-            <label className="qa-field">
+              <Select<number>
+                ariaLabel="Catégorie"
+                value={categoryId}
+                placeholder="À choisir"
+                attention={!categoryId && !!text.trim()}
+                searchable
+                onChange={(v) => setOv({ ...ov, categoryId: v })}
+                options={categoryOptions(snapshot.categories)}
+              />
+            </div>
+            <label className="field">
               Date
-              <input type="date" value={date} onChange={(e) => setOv({ ...ov, date: e.target.value })} onKeyDown={onEnter} />
+              <input className="input num" type="date" value={date} onChange={(e) => setOv({ ...ov, date: e.target.value })} onKeyDown={onEnter} />
             </label>
           </div>
-          <label className="qa-field" style={{ marginTop: 10 }}>
+          <label className="field" style={{ marginTop: 12 }}>
             Libellé
-            <input value={label} placeholder={cat?.name ?? 'Facultatif'} onChange={(e) => setOv({ ...ov, label: e.target.value })} onKeyDown={onEnter} />
+            <input className="input" value={label} placeholder={cat?.name ?? 'Facultatif'} onChange={(e) => setOv({ ...ov, label: e.target.value })} onKeyDown={onEnter} />
           </label>
 
           {impact && (
@@ -210,7 +212,7 @@ export function QuickAddModal({ prefill, onClose }: { prefill: QuickAddPrefill; 
           )}
         </div>
 
-        <div className="modal-foot" style={{ background: 'var(--sunk-2)', borderTop: 0 }}>
+        <div className="modal-foot">
           <div className="row grow faint" style={{ fontSize: 13, gap: 8 }}>
             {parsing ? (
               'Analyse…'

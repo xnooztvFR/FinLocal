@@ -5,6 +5,8 @@ import { formatMoney, formatShortDate } from '../format';
 import { useApp } from '../store';
 import type { CategoryRecord, CsvPreviewRow, YearSnapshot } from '../types';
 import { Modal } from './ui';
+import { Select } from './Select';
+import { categoryOptions } from '../categories';
 
 type Tab = 'new' | 'todo' | 'dup';
 interface Row extends CsvPreviewRow {
@@ -255,13 +257,16 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
 
 function CategorySelect({ value, options, onChange, label }: { value: number; options: CategoryRecord[]; onChange: (id: number) => void; label: string }) {
   return (
-    <select className={`cat-select ${value ? '' : 'todo'}`} value={value} aria-label={label} onChange={(e) => onChange(Number(e.target.value))}>
-      <option value={0}>À choisir</option>
-      {options.map((c) => (
-        <option key={c.id} value={c.id}>
-          {c.name}
-        </option>
-      ))}
-    </select>
+    <Select<number>
+      ariaLabel={label}
+      value={value}
+      onChange={onChange}
+      size="sm"
+      variant="ghost"
+      attention={!value}
+      placeholder="À choisir"
+      searchable
+      options={categoryOptions(options)}
+    />
   );
 }

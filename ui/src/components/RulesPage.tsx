@@ -216,7 +216,9 @@ export function RulesPage() {
 function CapInput({ cat }: { cat: CategoryRecord }) {
   const { year, currency, run, setSnapshot, toast } = useApp();
   const [value, setValue] = useState(toEditable(cat.monthlyBudget));
-  useEffect(() => setValue(toEditable(cat.monthlyBudget)), [cat.monthlyBudget]);
+  useEffect(() => {
+    setValue(toEditable(cat.monthlyBudget));
+  }, [cat.monthlyBudget]);
 
   async function save() {
     const v = value.trim() === '' ? 0 : evalSimpleAmount(value);

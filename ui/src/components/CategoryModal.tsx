@@ -4,8 +4,9 @@ import { currencySymbol, evalSimpleAmount, sectionLabel, toEditable } from '../f
 import { useApp } from '../store';
 import type { CategoryRecord, CategorySection, YearSnapshot } from '../types';
 import { Modal, Segmented } from './ui';
+import { catIcon, COLOR_CHOICES, EMOJI_CHOICES } from '../categories';
 
-const PALETTE = ['#2F54EB', '#8B6CF0', '#14A06E', '#0E7490', '#B4233C', '#4A505B', '#C026D3', '#65A30D'];
+const PALETTE = COLOR_CHOICES;
 
 export function emptyCategory(section: CategorySection): CategoryRecord {
   return {
@@ -16,8 +17,9 @@ export function emptyCategory(section: CategorySection): CategoryRecord {
     sortOrder: 0,
     monthlyBudget: 0,
     defaultMonthlyAmount: 0,
-    color: section === 'income' ? '#14A06E' : section === 'fixed' ? '#2F54EB' : '#8B6CF0',
+    color: section === 'income' ? '#059669' : section === 'fixed' ? '#4F46E5' : '#7C3AED',
     isArchived: false,
+    icon: '',
   };
 }
 
@@ -117,6 +119,24 @@ export function CategoryModal({ initial, onClose }: { initial: CategoryRecord; o
         )}
 
         <div className="field">
+          <span className="row">
+            <span className="grow">Icône</span>
+            {cat.icon && (
+              <button type="button" className="link-btn" style={{ fontSize: 12 }} onClick={() => setCat({ ...cat, icon: '' })}>
+                Automatique ({catIcon({ ...cat, icon: '' })})
+              </button>
+            )}
+          </span>
+          <div className="emoji-grid">
+            {EMOJI_CHOICES.map((e) => (
+              <button key={e} type="button" aria-label={`Icône ${e}`} aria-pressed={catIcon(cat) === e} onClick={() => setCat({ ...cat, icon: e })}>
+                {e}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="field">
           Couleur
           <div className="row" style={{ gap: 8 }}>
             {PALETTE.map((c) => (
@@ -132,7 +152,7 @@ export function CategoryModal({ initial, onClose }: { initial: CategoryRecord; o
                   borderRadius: 10,
                   border: 0,
                   background: c,
-                  boxShadow: cat.color.toLowerCase() === c.toLowerCase() ? '0 0 0 2px var(--surface), 0 0 0 4px var(--ink)' : 'none',
+                  boxShadow: cat.color.toLowerCase() === c.toLowerCase() ? '0 0 0 2px var(--panel), 0 0 0 4px var(--ink)' : 'none',
                 }}
               />
             ))}
