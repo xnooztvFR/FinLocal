@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Pencil, Plus, Radar, Repeat2, Sparkles, Trash2, TrendingUp } from 'lucide-react';
 import { callHost } from '../api';
-import { capitalize, currencySymbol, evalSimpleAmount, formatMoney, MONTHS_LONG, MONTHS_SHORT, toEditable } from '../format';
+import { capitalize, currencySymbol, evalSimpleAmount, formatMoney, formatShortDate, MONTHS_LONG, MONTHS_SHORT, toEditable, todayIso } from '../format';
 import { useApp } from '../store';
-import type { CategoryRecord, InstallmentPlanRecord, TransferRuleRecord, YearSnapshot } from '../types';
+import type { CategorizationRule, CategoryRecord, InstallmentPlanRecord, SubscriptionCandidate, TransferRuleRecord, YearSnapshot } from '../types';
 import { installmentIndex } from './DashboardPage';
 import { InstallmentModal, multiplierLead, RuleModal } from './RuleModals';
-import { Switch } from './ui';
+import { RecurringModal } from './GoalsPage';
+import { Select } from './Select';
+import { categoryOptions } from '../categories';
+import { Modal, Switch } from './ui';
 
 export function RulesPage() {
   const { snapshot, year, month, currency, run, setSnapshot, toast, confirm } = useApp();
@@ -14,7 +17,40 @@ export function RulesPage() {
   const [planModal, setPlanModal] = useState(false);
   const [showEnded, setShowEnded] = useState(false);
   const [showFixedCaps, setShowFixedCaps] = useState(false);
+  const [subs, setSubs] = useState<SubscriptionCandidate[]>([]);
+  const [smartRules, setSmartRules] = useState<CategorizationRule[]>([]);
+  const [smartModal, setSmartModal] = useState<CategorizationRule | null>(null);
+  const [recPrefill, setRecPrefill] = useState<{ name: string; categoryId: number; amount: number; frequency: 'monthly'; dayOfMonth: number; startDate: string } | null>(null);
   const catById = useMemo(() => new Map(snapshot.categories.map((c) => [c.id, c])), [snapshot.categories]);
+
+  useEffect(() => {
+    let alive = true;
+    callHost<SubscriptionCandidate[]>('subscriptions.radar')
+      .then((s) => alive && setSubs(s ?? []))
+      .catch(() => alive && setSubs([]));
+    callHost<CategorizationRule[]>('smartRules.list')
+      .then((r) => alive && setSmartRules(r ?? []))
+      .catch(() => alive && setSmartRules([]));
+    return () => {
+      alive = false;
+    };
+  }, [snapshot]);
+
+  const subsAnnualTotal = useMemo(() => subs.reduce((s, x) => s + x.annualCost, 0), [subs]);
+  const subsPriceAlerts = useMemo(() => subs.filter((x) => x.hasPriceIncrease).length, [subs]);
+
+  async function toggleSmartRule(rule: CategorizationRule, isActive: boolean) {
+    const res = await run(() => callHost<CategorizationRule[]>('smartRules.upsert', { rule: { ...rule, isActive } }), 'Smart Rule');
+    if (res) setSmartRules(res);
+  }
+
+  async function removeSmartRule(rule: CategorizationRule) {
+    const res = await run(() => callHost<CategorizationRule[]>('smartRules.delete', { id: rule.id }), 'Suppression');
+    if (res) {
+      setSmartRules(res);
+      toast('Règle d’auto-catégorisation supprimée.');
+    }
+  }
 
   async function toggleRule(rule: TransferRuleRecord, isActive: boolean) {
     const res = await run(() => callHost<{ snapshot: YearSnapshot }>('rules.upsert', { rule: { ...rule, isActive }, year }), 'Mise à jour');
@@ -207,9 +243,231 @@ export function RulesPage() {
         )}
       </section>
 
+      {/* #03 Radar d'abonnements & hausses silencieuses */}
+      <section className="card">
+        <div className="row" style={{ alignItems: 'flex-end', gap: 16, marginBottom: 16, flexWrap: 'wrap' }}>
+          <div className="grow">
+            <div className="row" style={{ gap: 8 }}>
+              <Radar size={18} style={{ color: 'var(--accent)' }} />
+              <h2 className="section-title">Radar d’abonnements</h2>
+              {subsPriceAlerts > 0 && (
+                <span className="pill pill-neg">
+                  <TrendingUp size={12} style={{ marginRight: 4 }} />
+                  {subsPriceAlerts} hausse{subsPriceAlerts > 1 ? 's' : ''} détectée{subsPriceAlerts > 1 ? 's' : ''}
+                </span>
+              )}
+            </div>
+            <p className="section-sub">Prélèvements mensuels détectés dans votre historique SQLite — hausses de tarif signalées automatiquement.</p>
+          </div>
+          {subs.length > 0 && (
+            <div className="num" style={{ textAlign: 'right' }}>
+              <div className="faint" style={{ fontSize: 12 }}>Coût annuel estimé</div>
+              <div style={{ fontSize: 20, fontWeight: 750 }}>{formatMoney(subsAnnualTotal, currency, { decimals: 'none' })}/an</div>
+            </div>
+          )}
+        </div>
+        {subs.length === 0 ? (
+          <p className="faint" style={{ fontSize: 14 }}>
+            Aucun abonnement récurrent détecté pour le moment (au moins 2 mois d’historique sur un même libellé sont nécessaires).
+          </p>
+        ) : (
+          <div className="stack" style={{ gap: 8 }}>
+            {subs.map((sub) => {
+              const cat = sub.categoryId ? catById.get(sub.categoryId) : undefined;
+              const day = Number(sub.lastDate.slice(8, 10)) || 1;
+              return (
+                <div key={sub.merchantKey} className="well row num" style={{ gap: 12, flexWrap: 'wrap' }}>
+                  <div className="grow" style={{ minWidth: 180 }}>
+                    <div className="row" style={{ gap: 8 }}>
+                      <strong style={{ fontSize: 15 }}>{sub.displayName}</strong>
+                      {sub.hasPriceIncrease && (
+                        <span className="pill pill-neg" style={{ fontSize: 11 }}>
+                          +{formatMoney(sub.latestAmount - sub.previousAmount, currency)}/mois
+                        </span>
+                      )}
+                      {sub.alreadyRecurring && <span className="pill pill-pos" style={{ fontSize: 11 }}>Déjà automatisé</span>}
+                    </div>
+                    <div className="faint" style={{ fontSize: 12 }}>
+                      {cat?.name ?? 'Non classé'} · {sub.occurrences} prélèvements · dernier le {formatShortDate(sub.lastDate)}
+                      {sub.hasPriceIncrease && ` (avant : ${formatMoney(sub.previousAmount, currency)})`}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontWeight: 700, fontSize: 15 }}>{formatMoney(sub.latestAmount, currency)}/mois</div>
+                    <div className="faint" style={{ fontSize: 12 }}>{formatMoney(sub.annualCost, currency, { decimals: 'none' })}/an</div>
+                  </div>
+                  {!sub.alreadyRecurring && (
+                    <button
+                      className="btn btn-sm btn-soft"
+                      onClick={() =>
+                        setRecPrefill({
+                          name: sub.displayName,
+                          categoryId: sub.categoryId ?? snapshot.categories.find((c) => c.section !== 'income' && !c.isArchived)?.id ?? 0,
+                          amount: sub.latestAmount,
+                          frequency: 'monthly',
+                          dayOfMonth: day,
+                          startDate: todayIso(),
+                        })
+                      }
+                    >
+                      <Repeat2 size={14} /> Automatiser
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* #02 Règles d'auto-catégorisation apprises (Smart Rules) */}
+      <section className="card">
+        <div className="row" style={{ alignItems: 'flex-end', gap: 16, marginBottom: 16, flexWrap: 'wrap' }}>
+          <div className="grow">
+            <div className="row" style={{ gap: 8 }}>
+              <Sparkles size={18} style={{ color: 'var(--accent)' }} />
+              <h2 className="section-title">Smart Rules (Auto-catégorisation)</h2>
+            </div>
+            <p className="section-sub">Règles mémorisées lors de vos imports bancaires et saisies — appliquées automatiquement aux nouveaux libellés.</p>
+          </div>
+          <button
+            className="btn"
+            onClick={() =>
+              setSmartModal({
+                id: 0,
+                pattern: '',
+                categoryId: snapshot.categories.find((c) => c.section !== 'income' && !c.isArchived)?.id ?? 0,
+                cleanLabel: '',
+                tag: '',
+                isIncome: false,
+                hitCount: 0,
+                isActive: true,
+              })
+            }
+          >
+            <Plus size={16} /> Ajouter une règle
+          </button>
+        </div>
+        {smartRules.length === 0 ? (
+          <p className="faint" style={{ fontSize: 14 }}>
+            Aucune règle apprise. Importez un relevé bancaire ou ajoutez une règle manuelle (ex. « CARREFOUR » → Courses).
+          </p>
+        ) : (
+          <div className="stack" style={{ gap: 8 }}>
+            {smartRules.map((r) => {
+              const cat = catById.get(r.categoryId);
+              return (
+                <div key={r.id} className="well row" style={{ gap: 12, opacity: r.isActive ? 1 : 0.55 }}>
+                  <Switch checked={r.isActive} onChange={(v) => toggleSmartRule(r, v)} label={`Activer règle ${r.pattern}`} />
+                  <div className="grow" style={{ minWidth: 160 }}>
+                    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <code style={{ fontWeight: 700, fontSize: 13 }}>{r.pattern}</code>
+                      <span className="faint">→</span>
+                      <span className="pill pill-accent">{cat?.name ?? 'Catégorie'}</span>
+                      {r.cleanLabel && <span className="faint" style={{ fontSize: 12 }}>Libellé : « {r.cleanLabel} »</span>}
+                      {r.tag && <span className="tag-inline">#{r.tag}</span>}
+                    </div>
+                  </div>
+                  <span className="faint num" style={{ fontSize: 12 }}>{r.hitCount}×</span>
+                  <button className="icon-btn" onClick={() => setSmartModal(r)} aria-label="Modifier la règle">
+                    <Pencil size={15} />
+                  </button>
+                  <button className="icon-btn" onClick={() => removeSmartRule(r)} aria-label="Supprimer la règle">
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {ruleModal && <RuleModal initial={ruleModal === 'new' ? null : ruleModal} onClose={() => setRuleModal(null)} />}
       {planModal && <InstallmentModal onClose={() => setPlanModal(false)} />}
+      {recPrefill && <RecurringModal initial={null} prefill={recPrefill} onClose={() => setRecPrefill(null)} />}
+      {smartModal && (
+        <SmartRuleModal
+          initial={smartModal}
+          onClose={() => setSmartModal(null)}
+          onSaved={(next) => {
+            setSmartRules(next);
+            setSmartModal(null);
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function SmartRuleModal({
+  initial,
+  onClose,
+  onSaved,
+}: {
+  initial: CategorizationRule;
+  onClose: () => void;
+  onSaved: (rules: CategorizationRule[]) => void;
+}) {
+  const { snapshot, run, toast } = useApp();
+  const [pattern, setPattern] = useState(initial.pattern);
+  const [categoryId, setCategoryId] = useState(initial.categoryId);
+  const [cleanLabel, setCleanLabel] = useState(initial.cleanLabel);
+  const [tag, setTag] = useState(initial.tag);
+  const cats = snapshot.categories.filter((c) => !c.isArchived);
+
+  async function save() {
+    if (!pattern.trim()) return toast('Indiquez un motif texte (ex. CARREFOUR, NETFLIX…).', { kind: 'error' });
+    if (!categoryId) return toast('Choisissez une catégorie.', { kind: 'error' });
+    const cat = cats.find((c) => c.id === categoryId);
+    const res = await run(
+      () =>
+        callHost<CategorizationRule[]>('smartRules.upsert', {
+          rule: {
+            ...initial,
+            pattern: pattern.trim(),
+            categoryId,
+            cleanLabel: cleanLabel.trim(),
+            tag: tag.trim().replace(/^#/, ''),
+            isIncome: cat?.section === 'income',
+          },
+        }),
+      'Enregistrement'
+    );
+    if (!res) return;
+    toast('Smart Rule enregistrée.');
+    onSaved(res);
+  }
+
+  return (
+    <Modal
+      title={initial.id ? 'Modifier la Smart Rule' : 'Nouvelle Smart Rule'}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose}>Annuler</button>
+          <button className="btn btn-primary" onClick={save}>Enregistrer</button>
+        </>
+      }
+    >
+      <div className="stack" style={{ gap: 12 }}>
+        <label className="field">
+          Motif texte contenu dans le libellé bancaire
+          <input className="input" autoFocus placeholder="Ex. CARREFOUR, EDF, SPOTIFY…" value={pattern} onChange={(e) => setPattern(e.target.value)} />
+        </label>
+        <div className="field">
+          Catégorie attribuée
+          <Select<number> ariaLabel="Catégorie" value={categoryId} onChange={setCategoryId} searchable options={categoryOptions(cats)} />
+        </div>
+        <label className="field">
+          Libellé propre (optionnel)
+          <input className="input" placeholder="Ex. Courses Carrefour" value={cleanLabel} onChange={(e) => setCleanLabel(e.target.value)} />
+        </label>
+        <label className="field">
+          Tag automatique (optionnel)
+          <input className="input" placeholder="Ex. maison, pro…" value={tag} onChange={(e) => setTag(e.target.value)} />
+        </label>
+      </div>
+    </Modal>
   );
 }
 

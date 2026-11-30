@@ -12,16 +12,29 @@ import {
   type QuickAddPrefill,
   type ToastOptions,
 } from './store';
-import type { AppSettings, BootstrapPayload, OllamaStatus, RecurringItem, SavingsGoal, UpdateCheckResult, YearSnapshot } from './types';
+import type {
+  AccountRecord,
+  AppSettings,
+  BootstrapPayload,
+  OllamaStatus,
+  RecurringItem,
+  SavingsGoal,
+  UpdateCheckResult,
+  VaultStatus,
+  YearSnapshot,
+} from './types';
 import { NAV, Rail } from './components/Rail';
 import { anyModalOpen, isTyping, Modal } from './components/ui';
 import { DashboardPage } from './components/DashboardPage';
 import { QuickAddModal } from './components/QuickAddModal';
 import { OnboardingModal } from './components/OnboardingModal';
 import { UpdateModal } from './components/UpdateModal';
+import { VaultLockScreen } from './components/VaultLockScreen';
+import { WhatsNewModal } from './components/WhatsNewModal';
 
 const YearPage = lazy(() => import('./components/YearPage').then((m) => ({ default: m.YearPage })));
 const OperationsPage = lazy(() => import('./components/OperationsPage').then((m) => ({ default: m.OperationsPage })));
+const AccountsPage = lazy(() => import('./components/AccountsPage').then((m) => ({ default: m.AccountsPage })));
 const GoalsPage = lazy(() => import('./components/GoalsPage').then((m) => ({ default: m.GoalsPage })));
 const RulesPage = lazy(() => import('./components/RulesPage').then((m) => ({ default: m.RulesPage })));
 const AnalysisPage = lazy(() => import('./components/AnalysisPage').then((m) => ({ default: m.AnalysisPage })));
@@ -34,9 +47,12 @@ interface ToastItem extends ToastOptions {
 }
 
 const UPDATE_RECHECK_MS = 4 * 60 * 60 * 1000;
+const LAST_SEEN_VER_KEY = 'fl.lastSeenVersion';
+const DEFAULT_VAULT: VaultStatus = { isEncrypted: false, isLocked: false, windowsHelloEnabled: false, autoLockMinutes: 0 };
 
 export function App() {
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
+  const [vault, setVault] = useState<VaultStatus>(DEFAULT_VAULT);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [snapshot, setSnapshot] = useState<YearSnapshot | null>(null);
   const [page, setPage] = useState<PageId>('dashboard');
@@ -51,7 +67,11 @@ export function App() {
   const [fatal, setFatal] = useState<string | null>(null);
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
   const [recurring, setRecurring] = useState<RecurringItem[]>([]);
+  const [accounts, setAccounts] = useState<AccountRecord[]>([]);
   const [tourOpen, setTourOpen] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const [privacy, setPrivacy] = useState(false);
+
   const toastSeq = useRef(0);
   const settingsRef = useRef<AppSettings | null>(null);
   settingsRef.current = settings;
@@ -92,11 +112,23 @@ export function App() {
 
   const applyTheme = (theme: string) => document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
 
+  useEffect(() => {
+    document.documentElement.setAttribute('data-privacy', privacy ? 'true' : 'false');
+  }, [privacy]);
+
   const refreshOllama = useCallback(async (force = false) => {
     try {
       setOllama(await callHost<OllamaStatus>('ai.status', force ? { force: true } : {}));
     } catch {
       setOllama(null);
+    }
+  }, []);
+
+  const refreshVault = useCallback(async () => {
+    try {
+      setVault(await callHost<VaultStatus>('vault.status'));
+    } catch {
+      /* hôte indisponible */
     }
   }, []);
 
@@ -122,39 +154,59 @@ export function App() {
   const refreshGoals = useCallback(async () => {
     try {
       setGoals(await callHost<SavingsGoal[]>('goals.list'));
-    } catch {
-      /* hôte indisponible */
-    }
+    } catch {}
   }, []);
 
   const refreshRecurring = useCallback(async () => {
     try {
       setRecurring(await callHost<RecurringItem[]>('recurring.list'));
-    } catch {
-      /* hôte indisponible */
-    }
+    } catch {}
   }, []);
 
-  const startTour = useCallback(() => {
-    setPage('dashboard');
-    setTourOpen(true);
+  const refreshAccounts = useCallback(async () => {
+    try {
+      setAccounts(await callHost<AccountRecord[]>('accounts.list', { includeArchived: true }));
+    } catch {}
   }, []);
+
+  const hydrateFromBootstrap = useCallback(
+    (b: BootstrapPayload) => {
+      setBoot(b);
+      if (b.vault) setVault(b.vault);
+      if (b.locked || !b.settings || !b.yearSnapshot) return;
+
+      setSettings(b.settings);
+      setSnapshot(b.yearSnapshot);
+      setPrivacy(Boolean(b.settings.privacyMode));
+      applyTheme(b.settings.theme);
+      setMonth(pickSmartMonth(b.yearSnapshot));
+      refreshGoals();
+      refreshRecurring();
+      refreshAccounts();
+      refreshOllama();
+
+      if (b.recurringGenerated && b.recurringGenerated > 0)
+        window.setTimeout(() => toast(`${b.recurringGenerated} opération(s) récurrente(s) ajoutée(s) automatiquement.`, { kind: 'info' }), 600);
+
+      // Popup Nouveautés : affichée automatiquement une seule fois après une mise à jour de version
+      if (b.settings.onboarded && b.settings.tourCompleted && b.version) {
+        try {
+          const seen = localStorage.getItem(LAST_SEEN_VER_KEY);
+          if (seen && seen !== b.version) {
+            setWhatsNewOpen(true);
+          }
+          localStorage.setItem(LAST_SEEN_VER_KEY, b.version);
+        } catch {}
+      }
+    },
+    [refreshGoals, refreshRecurring, refreshAccounts, refreshOllama, toast]
+  );
 
   useEffect(() => {
     (async () => {
       try {
         const b = await callHost<BootstrapPayload>('app.bootstrap');
-        refreshGoals();
-        refreshRecurring();
-        if (b.recurringGenerated && b.recurringGenerated > 0)
-          window.setTimeout(() => toast(`${b.recurringGenerated} opération(s) récurrente(s) ajoutée(s) automatiquement.`, { kind: 'info' }), 600);
-        setBoot(b);
-        setSettings(b.settings);
-        setSnapshot(b.yearSnapshot);
-        applyTheme(b.settings.theme);
-        setMonth(pickSmartMonth(b.yearSnapshot));
-        refreshOllama();
-        // La vérification des mises à jour est systématique : une nouvelle version est imposée.
+        hydrateFromBootstrap(b);
         checkUpdates(true);
       } catch (err) {
         setFatal(err instanceof Error ? err.message : 'Erreur au démarrage');
@@ -162,7 +214,38 @@ export function App() {
     })();
     const timer = window.setInterval(() => checkUpdates(true), UPDATE_RECHECK_MS);
     return () => window.clearInterval(timer);
-  }, [refreshOllama, checkUpdates, refreshGoals, refreshRecurring, toast]);
+  }, [hydrateFromBootstrap, checkUpdates]);
+
+  const lockVault = useCallback(async () => {
+    if (!vault.isEncrypted) return;
+    try {
+      const status = await callHost<VaultStatus>('vault.lock');
+      setVault(status);
+      setSettings(null);
+      setSnapshot(null);
+      setBoot((b) => (b ? { ...b, locked: true, vault: status } : b));
+    } catch {}
+  }, [vault.isEncrypted]);
+
+  // #17 : Auto-verrouillage après inactivité configurée
+  useEffect(() => {
+    const mins = settings?.autoLockMinutes ?? 0;
+    if (!vault.isEncrypted || vault.isLocked || mins <= 0) return;
+    let timer = window.setTimeout(() => lockVault(), mins * 60_000);
+    const bump = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => lockVault(), mins * 60_000);
+    };
+    window.addEventListener('mousemove', bump, { passive: true });
+    window.addEventListener('keydown', bump, { passive: true });
+    window.addEventListener('mousedown', bump, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('mousemove', bump);
+      window.removeEventListener('keydown', bump);
+      window.removeEventListener('mousedown', bump);
+    };
+  }, [settings?.autoLockMinutes, vault.isEncrypted, vault.isLocked, lockVault]);
 
   const saveSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
@@ -171,6 +254,7 @@ export function App() {
       const next = { ...cur, ...patch };
       setSettings(next);
       if (patch.theme) applyTheme(patch.theme);
+      if (patch.privacyMode !== undefined) setPrivacy(patch.privacyMode);
       try {
         const saved = await callHost<AppSettings>('settings.save', next as unknown as Record<string, unknown>);
         setSettings(saved);
@@ -182,6 +266,14 @@ export function App() {
     },
     [toast]
   );
+
+  const togglePrivacy = useCallback(() => {
+    setPrivacy((p) => {
+      const next = !p;
+      saveSettings({ privacyMode: next });
+      return next;
+    });
+  }, [saveSettings]);
 
   const changeYear = useCallback(
     async (y: number, m?: number) => {
@@ -201,7 +293,12 @@ export function App() {
     document.querySelector('.main')?.scrollTo({ top: 0 });
   }, []);
 
-  /* ───────────── Raccourcis ───────────── */
+  const startTour = useCallback(() => {
+    setPage('dashboard');
+    setTourOpen(true);
+  }, []);
+
+  /* ───────────── Raccourcis globaux ───────────── */
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -211,6 +308,11 @@ export function App() {
         setQuickAdd((v) => (v ? null : {}));
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        togglePrivacy();
+        return;
+      }
       if (anyModalOpen()) return;
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
         e.preventDefault();
@@ -218,7 +320,7 @@ export function App() {
         if (cur) saveSettings({ theme: cur.theme === 'dark' ? 'light' : 'dark' });
         return;
       }
-      if (e.altKey && !e.ctrlKey && /^[1-7]$/.test(e.key)) {
+      if (e.altKey && !e.ctrlKey && /^[1-8]$/.test(e.key)) {
         e.preventDefault();
         const idx = Number(e.key) - 1;
         navigate(idx < NAV.length ? NAV[idx].id : 'settings');
@@ -232,7 +334,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [navigate, saveSettings]);
+  }, [navigate, saveSettings, togglePrivacy]);
 
   /* ───────────── Contexte ───────────── */
 
@@ -254,9 +356,9 @@ export function App() {
         setSnapshot(snap);
         applyTheme(s.theme);
         setMonth(pickSmartMonth(snap));
-        // BUG-01 : recharger aussi objectifs et récurrences après restore/démo/reset
         refreshGoals();
         refreshRecurring();
+        refreshAccounts();
       },
       navigate,
       navState,
@@ -272,16 +374,31 @@ export function App() {
       setGoals,
       recurring,
       refreshRecurring,
+      accounts,
+      refreshAccounts,
+      vault,
+      refreshVault,
+      lockVault,
+      privacy,
+      togglePrivacy,
       startTour,
+      openWhatsNew: () => setWhatsNewOpen(true),
       run,
     };
-  }, [boot, settings, snapshot, month, changeYear, saveSettings, navigate, navState, toast, confirm, ollama, refreshOllama, updateInfo, checkUpdates, run, goals, recurring, refreshGoals, refreshRecurring, startTour]);
+  }, [
+    boot, settings, snapshot, month, changeYear, saveSettings, navigate, navState, toast, confirm,
+    ollama, refreshOllama, updateInfo, checkUpdates, run, goals, recurring, accounts, vault, privacy,
+    refreshGoals, refreshRecurring, refreshAccounts, refreshVault, lockVault, togglePrivacy, startTour,
+  ]);
 
   const overBudgetCount = useMemo(() => {
     if (!snapshot) return 0;
-    return snapshot.rows.filter(
-      (r) => r.category.section !== 'income' && r.category.monthlyBudget > 0 && r.months[month - 1].total > r.category.monthlyBudget
-    ).length;
+    return snapshot.rows.filter((r) => {
+      if (r.category.section === 'income' || r.category.monthlyBudget <= 0) return false;
+      const cell = r.months[month - 1];
+      const cap = r.category.monthlyBudget + (r.category.rolloverEnabled ? cell.rolloverCarry ?? 0 : 0);
+      return cell.total > cap;
+    }).length;
   }, [snapshot, month]);
 
   if (fatal) {
@@ -292,6 +409,10 @@ export function App() {
         <span>{fatal}</span>
       </div>
     );
+  }
+
+  if (boot?.locked) {
+    return <VaultLockScreen vault={vault} version={boot.version} onUnlocked={hydrateFromBootstrap} />;
   }
 
   if (!ctx) {
@@ -315,6 +436,7 @@ export function App() {
             {page === 'dashboard' && <DashboardPage />}
             {page === 'year' && <YearPage />}
             {page === 'operations' && <OperationsPage />}
+            {page === 'accounts' && <AccountsPage />}
             {page === 'goals' && <GoalsPage />}
             {page === 'rules' && <RulesPage />}
             {page === 'analysis' && <AnalysisPage />}
@@ -331,6 +453,10 @@ export function App() {
         <Suspense fallback={null}>
           <GuidedTour onClose={() => setTourOpen(false)} />
         </Suspense>
+      )}
+
+      {whatsNewOpen && !showTour && (
+        <WhatsNewModal version={boot?.version || '1.0.0'} onClose={() => setWhatsNewOpen(false)} />
       )}
 
       {confirmState && (

@@ -13,18 +13,31 @@ public partial class MainWindow : Window
 {
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private readonly BridgeController _bridge;
-    private readonly FinLocalDatabase _db;
+    private readonly VaultService _vault;
 
     public MainWindow()
     {
         InitializeComponent();
-        _db = new FinLocalDatabase(FinLocalDatabase.GetDefaultDbPath());
-        _bridge = new BridgeController(_db, this, ApplyNativeTheme, EmitEventToUi);
-        var initialTheme = _db.GetSettings().Theme;
+        _vault = new VaultService(FinLocalDatabase.GetDefaultDbPath());
+        _bridge = new BridgeController(_vault, this, ApplyNativeTheme, EmitEventToUi, PrintCurrentViewToPdfAsync);
+        var initialTheme = _vault.TryGetDb()?.GetSettings().Theme ?? "light";
         var isDark = string.Equals(initialTheme, "dark", StringComparison.OrdinalIgnoreCase);
         Background = new SolidColorBrush(isDark ? Color.FromRgb(11, 15, 20) : Color.FromRgb(245, 246, 248));
         SourceInitialized += (_, _) => ApplyNativeTheme(initialTheme);
         Loaded += OnLoaded;
+    }
+
+    private async Task<bool> PrintCurrentViewToPdfAsync(string outputPath)
+    {
+        return await Dispatcher.InvokeAsync(async () =>
+        {
+            if (WebView.CoreWebView2 is null) return false;
+            var settings = WebView.CoreWebView2.Environment.CreatePrintSettings();
+            settings.ShouldPrintBackgrounds = true;
+            settings.ShouldPrintHeaderAndFooter = false;
+            settings.Orientation = CoreWebView2PrintOrientation.Portrait;
+            return await WebView.CoreWebView2.PrintToPdfAsync(outputPath, settings);
+        }).Task.Unwrap();
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)

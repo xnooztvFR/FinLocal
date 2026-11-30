@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Download, RefreshCw } from 'lucide-react';
+import { Clock, Download, RefreshCw, Sparkles } from 'lucide-react';
 import { callHost, onHostEvent } from '../api';
 import { useApp } from '../store';
 import type { UpdateCheckResult } from '../types';
-import { Modal } from './ui';
+import { MiniMarkdown, Modal } from './ui';
 
 /**
- * Mise à jour obligatoire : la fenêtre ne peut pas être fermée tant que l’installation n’a pas été tentée.
- * En cas d’échec seulement, on laisse continuer pour ne jamais bloquer l’accès aux données.
+ * Popup de mise à jour avec affichage riche des nouveautés (Markdown) et possibilité
+ * de reporter l'installation (« Plus tard » — SEC-04).
  */
 export function UpdateModal({ info, onSkip }: { info: UpdateCheckResult; onSkip: () => void }) {
   const { boot } = useApp();
@@ -33,19 +33,14 @@ export function UpdateModal({ info, onSkip }: { info: UpdateCheckResult; onSkip:
 
   return (
     <Modal
-      title="Mise à jour requise"
-      locked
+      title="Nouvelle version disponible"
+      onClose={installing ? undefined : onSkip}
+      locked={installing}
       footer={
         <>
-          {error ? (
-            <button className="btn btn-ghost" onClick={onSkip}>
-              Continuer sans mettre à jour
-            </button>
-          ) : (
-            <span className="faint" style={{ fontSize: 13 }}>
-              FinLocal redémarre tout seul à la fin. Vos données sont conservées.
-            </span>
-          )}
+          <button className="btn btn-ghost" onClick={onSkip} disabled={installing}>
+            <Clock size={15} /> {error ? 'Continuer sans mettre à jour' : 'Plus tard'}
+          </button>
           <div className="grow" />
           <button className="btn btn-primary" onClick={install} disabled={installing} autoFocus>
             {error ? <RefreshCw size={16} /> : <Download size={16} />}
@@ -56,26 +51,30 @@ export function UpdateModal({ info, onSkip }: { info: UpdateCheckResult; onSkip:
     >
       <div className="row" style={{ gap: 14 }}>
         <div className="avatar tone-fixed" style={{ width: 48, height: 48 }}>
-          <Download size={22} />
+          <Sparkles size={22} />
         </div>
         <div>
-          <div style={{ fontSize: 17, fontWeight: 600 }}>Version {info.newVersion} disponible</div>
+          <div style={{ fontSize: 17, fontWeight: 650 }}>FinLocal {info.newVersion} est prêt</div>
           <div className="faint num" style={{ fontSize: 14 }}>
-            Vous utilisez la version {info.currentVersion || boot.version}
+            Version installée : {info.currentVersion || boot.version} · Vos données sont conservées
           </div>
         </div>
       </div>
 
-      {notes && (
-        <div className="well" style={{ maxHeight: 220, overflow: 'auto', fontSize: 14, lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>
-          {notes}
+      {notes ? (
+        <div className="well" style={{ maxHeight: 280, overflow: 'auto', fontSize: 14, lineHeight: 1.55 }}>
+          <MiniMarkdown text={notes} />
+        </div>
+      ) : (
+        <div className="well muted" style={{ fontSize: 14 }}>
+          Améliorations de stabilité, sécurité et nouvelles fonctionnalités. FinLocal redémarre automatiquement après le téléchargement.
         </div>
       )}
 
       {installing && (
         <div className="stack" style={{ gap: 8 }}>
           <div className="row num" style={{ fontSize: 14 }}>
-            <span className="grow muted">Téléchargement</span>
+            <span className="grow muted">Téléchargement de la mise à jour</span>
             <strong>{progress ?? 0} %</strong>
           </div>
           <div className="progress">
@@ -85,7 +84,7 @@ export function UpdateModal({ info, onSkip }: { info: UpdateCheckResult; onSkip:
       )}
 
       {error && (
-        <div className="well" style={{ background: 'var(--neg-wash)', color: 'var(--neg)', fontSize: 14 }}>
+        <div className="well" style={{ background: 'var(--neg-soft)', color: 'var(--neg)', fontSize: 14 }}>
           {error}
         </div>
       )}

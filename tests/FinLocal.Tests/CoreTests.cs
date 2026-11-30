@@ -453,4 +453,322 @@ public sealed class CoreTests : IDisposable
         db.SaveSettings(db.GetSettings() with { Onboarded = true, TourCompleted = true });
         Assert.True(db.GetSettings().TourCompleted);
     }
+
+    // ==================== FinLocal v1.0 Tests ====================
+
+    [Fact]
+    public void Sec07_LegacyV1FloatDatabase_MigratesToV2IntegerCentsWithBackup()
+    {
+        var legacyPath = Path.Combine(_tempDir, "legacy-v1.db");
+        SQLitePCL.Batteries_V2.Init();
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={legacyPath};Pooling=False"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                PRAGMA user_version = 0;
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE categories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, section TEXT NOT NULL,
+                    group_name TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0,
+                    monthly_budget REAL NOT NULL DEFAULT 0, default_monthly_amount REAL NOT NULL DEFAULT 0,
+                    color TEXT NOT NULL DEFAULT '#4F46E5', is_archived INTEGER NOT NULL DEFAULT 0, icon TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE transactions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, year INTEGER NOT NULL, month INTEGER NOT NULL,
+                    category_id INTEGER NOT NULL, amount REAL NOT NULL, label TEXT NOT NULL DEFAULT '',
+                    is_monthly_base INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'Manual',
+                    installment_plan_id INTEGER NULL, external_hash TEXT NULL
+                );
+                CREATE TABLE installment_plans (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, category_id INTEGER NOT NULL,
+                    monthly_amount REAL NOT NULL, start_year INTEGER NOT NULL, start_month INTEGER NOT NULL,
+                    total_months INTEGER NOT NULL, note TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE savings_goals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '',
+                    color TEXT NOT NULL DEFAULT '#4F46E5', target REAL NOT NULL, saved REAL NOT NULL DEFAULT 0,
+                    target_date TEXT NULL, sort_order INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE recurring_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, category_id INTEGER NOT NULL,
+                    amount REAL NOT NULL, frequency TEXT NOT NULL DEFAULT 'monthly', day_of_month INTEGER NOT NULL DEFAULT 1,
+                    month_of_year INTEGER NOT NULL DEFAULT 1, start_date TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+                    last_generated TEXT NULL
+                );
+                INSERT INTO categories (id, name, section, monthly_budget) VALUES (1, 'Courses', 'Variable', 450.50);
+                INSERT INTO transactions (date, year, month, category_id, amount, label) VALUES ('2026-01-10', 2026, 1, 1, 12.34, 'Pain');
+                INSERT INTO transactions (date, year, month, category_id, amount, label) VALUES ('2026-01-11', 2026, 1, 1, 87.66, 'Marché');
+                INSERT INTO savings_goals (name, target, saved) VALUES ('Vacances', 1500.25, 320.75);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        // Open with FinLocalDatabase -> automatic v2 migration to integer cents
+        var db = new FinLocalDatabase(legacyPath);
+        Assert.True(File.Exists(legacyPath + ".before-v2.bak"));
+
+        var snap = db.GetYearSnapshot(2026);
+        var row = snap.Rows.Single(r => r.Category.Name == "Courses");
+        Assert.Equal(450.50m, row.Category.MonthlyBudget);
+        Assert.Equal(100.00m, row.Months[0].Total);
+        Assert.Equal(1500.25m, db.GetGoals().Single().Target);
+        Assert.Equal(320.75m, db.GetGoals().Single().Saved);
+    }
+
+    [Fact]
+    public void Sec01_SqlCipherVault_EncryptRekeyBackupRestoreAndDecrypt()
+    {
+        var path = Path.Combine(_tempDir, "vault.db");
+        var db = new FinLocalDatabase(path);
+        db.SeedDefaultTemplateIfEmpty();
+        var food = db.GetCategories().First(c => c.Name.Contains("Courses"));
+        db.AddTransaction(new TransactionRecord(0, "2026-03-01", 2026, 3, food.Id, 77.77m, "Secret tx", false, "Manual", null, null));
+
+        Assert.False(FinLocalDatabase.IsEncryptedFile(path));
+
+        // Encrypt with AES-256 SQLCipher
+        db.EncryptDatabase("Pin1234!");
+        Assert.True(FinLocalDatabase.IsEncryptedFile(path));
+        Assert.True(FinLocalDatabase.VerifyPassword(path, "Pin1234!"));
+        Assert.False(FinLocalDatabase.VerifyPassword(path, "WrongPin"));
+
+        // Reopen with password
+        var encDb = new FinLocalDatabase(path, "Pin1234!");
+        Assert.Equal(77.77m, encDb.GetYearSnapshot(2026).Rows.First(r => r.Category.Id == food.Id).Months[2].Total);
+
+        // Change password
+        encDb.ChangePassword("Pin1234!", "NewSecret99!");
+        Assert.False(FinLocalDatabase.VerifyPassword(path, "Pin1234!"));
+        Assert.True(FinLocalDatabase.VerifyPassword(path, "NewSecret99!"));
+
+        // Encrypted backup & restore
+        var backupPath = Path.Combine(_tempDir, "vault-backup.db");
+        encDb.BackupToFile(backupPath);
+        Assert.True(FinLocalDatabase.IsEncryptedFile(backupPath));
+        Assert.True(FinLocalDatabase.VerifyPassword(backupPath, "NewSecret99!"));
+
+        // Decrypt back to plaintext
+        encDb.DecryptDatabase("NewSecret99!");
+        Assert.False(FinLocalDatabase.IsEncryptedFile(path));
+        var plainDb = new FinLocalDatabase(path);
+        Assert.Equal(77.77m, plainDb.GetYearSnapshot(2026).Rows.First(r => r.Category.Id == food.Id).Months[2].Total);
+    }
+
+    [Fact]
+    public void MultiAccounts_InternalTransferIsBudgetNeutralAndUpdatesNetWorth()
+    {
+        var db = CreateDb("accounts.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var checking = db.UpsertAccount(new AccountRecord(0, "Compte courant", "checking", 1000m, "#4F46E5", "🏦", false, 0));
+        var savings = db.UpsertAccount(new AccountRecord(0, "Livret A", "savings", 5000m, "#059669", "🐷", false, 1));
+        var food = db.GetCategories().First(c => c.Name.Contains("Courses"));
+
+        db.AddTransaction(new TransactionRecord(0, "2026-02-10", 2026, 2, food.Id, 100m, "Supermarché", false, "Manual", null, null, AccountId: checking.Id));
+        db.AddInternalTransfer(checking.Id, savings.Id, 300m, "2026-02-15", "Épargne mensuelle");
+
+        var list = db.GetAccounts();
+        Assert.Equal(600m, list.Single(a => a.Id == checking.Id).CurrentBalance); // 1000 - 100 - 300
+        Assert.Equal(5300m, list.Single(a => a.Id == savings.Id).CurrentBalance); // 5000 + 300
+
+        // Budget snapshot must NOT count the internal transfer as income or expense
+        var snap = db.GetYearSnapshot(2026);
+        Assert.Equal(100m, snap.Months[1].TotalVariable);
+        Assert.Equal(0m, snap.Months[1].TotalIncome);
+
+        var nw = db.GetNetWorthHistory(2026);
+        Assert.Equal(12, nw.Count);
+        Assert.Equal(5900m, nw[1].NetWorth); // 600 + 5300
+    }
+
+    [Fact]
+    public void SplitsAndLinkedRefunds_AdjustCategoryTotalsAccurately()
+    {
+        var db = CreateDb("splits.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var cats = db.GetCategories();
+        var food = cats.First(c => c.Name.Contains("Courses"));
+        var home = cats.First(c => c.Section == CategorySection.Variable && c.Id != food.Id);
+        var income = cats.First(c => c.Section == CategorySection.Income);
+
+        // 110 € Carrefour split into 85 € Courses + 25 € other
+        var tx = db.AddTransaction(new TransactionRecord(0, "2026-03-05", 2026, 3, food.Id, 110m, "Carrefour", false, "Manual", null, null));
+        db.SetTransactionSplits(tx.Id, [
+            new TransactionSplitRecord(0, tx.Id, food.Id, 85m, "Alim"),
+            new TransactionSplitRecord(0, tx.Id, home.Id, 25m, "Entretien")
+        ]);
+
+        // Linked refund of 20 € reduces Courses net expense from 85 to 65
+        db.AddTransaction(new TransactionRecord(0, "2026-03-07", 2026, 3, income.Id, 20m, "Remboursement ami", false, "Manual", null, null, LinkedTransactionId: tx.Id));
+
+        var snap = db.GetYearSnapshot(2026);
+        Assert.Equal(65m, snap.Rows.First(r => r.Category.Id == food.Id).Months[2].Total);
+        Assert.Equal(25m, snap.Rows.First(r => r.Category.Id == home.Id).Months[2].Total);
+    }
+
+    [Fact]
+    public void RolloverEnvelopes_CarryUnusedBudgetToNextMonth()
+    {
+        var db = CreateDb("rollover.db");
+        var cat = db.UpsertCategory(new CategoryRecord(0, "Vêtements", CategorySection.Variable, "Achats", 10, 100m, 0m, "#7C3AED", false, "👕", RolloverEnabled: true));
+        db.AddTransaction(new TransactionRecord(0, "2026-01-12", 2026, 1, cat.Id, 40m, "Chemise", false, "Manual", null, null));
+        db.AddTransaction(new TransactionRecord(0, "2026-02-10", 2026, 2, cat.Id, 120m, "Manteau", false, "Manual", null, null));
+
+        var snap = db.GetYearSnapshot(2026);
+        var row = snap.Rows.Single(r => r.Category.Id == cat.Id);
+        Assert.Equal(0m, row.Months[0].RolloverCarry);   // Jan: 0 carry, 100 - 40 = +60 left
+        Assert.Equal(60m, row.Months[1].RolloverCarry);  // Feb: +60 carried (cap 160), 160 - 120 = +40 left
+        Assert.Equal(40m, row.Months[2].RolloverCarry);  // Mar: +40 carried
+    }
+
+    [Fact]
+    public void SmartRulesTagsAndBatchActions_WorkEndToEnd()
+    {
+        var db = CreateDb("rules-tags.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var cats = db.GetCategories();
+        var food = cats.First(c => c.Name.Contains("Courses"));
+        var resto = cats.First(c => c.Name.Contains("Restaurants"));
+
+        // Learn Smart Rule
+        db.LearnCategorizationRule("CB BIOCOOP LYON 14/03", food.Id, false, "bio");
+        var rules = db.GetCategorizationRules();
+        Assert.NotEmpty(rules);
+
+        // NLP parser picks #tags and Smart Rule
+        var parsed = NaturalLanguageParser.ParseOffline("35 biocoop #vacances #bio", cats, new DateOnly(2026, 4, 1), rules);
+        Assert.Equal(food.Id, parsed.CategoryId);
+        Assert.NotNull(parsed.Tags);
+        Assert.Contains("vacances", parsed.Tags!);
+        Assert.Contains("bio", parsed.Tags!);
+
+        // Batch update + tag summary + batch delete
+        var t1 = db.AddTransaction(new TransactionRecord(0, "2026-04-02", 2026, 4, food.Id, 50m, "Op1", false, "Manual", null, null, Tags: ["vacances"]));
+        var t2 = db.AddTransaction(new TransactionRecord(0, "2026-04-03", 2026, 4, food.Id, 30m, "Op2", false, "Manual", null, null));
+        Assert.Equal(2, db.BatchUpdateTransactions([t1.Id, t2.Id], resto.Id, "ete", null));
+        Assert.All(db.GetTransactions(2026, 4, resto.Id), tx => Assert.Contains("ete", tx.Tags ?? []));
+
+        var summary = db.GetTagsSummary(2026);
+        Assert.Contains(summary, s => s.Name == "ete" && s.TotalExpense == 80m);
+
+        Assert.Equal(2, db.BatchDeleteTransactions([t1.Id, t2.Id]));
+        Assert.Empty(db.GetTransactions(2026, 4, resto.Id));
+    }
+
+    [Fact]
+    public void SubscriptionRadarAndCashflowForecast_DetectPriceHikeAndLowBalance()
+    {
+        var db = CreateDb("radar-forecast.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var subCat = db.GetCategories().First(c => c.Section == CategorySection.Fixed);
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var d1 = today.AddMonths(-2).ToString("yyyy-MM-dd");
+        var d2 = today.AddMonths(-1).ToString("yyyy-MM-dd");
+        var d3 = today.ToString("yyyy-MM-dd");
+
+        // Subscription with silent +3 € price hike
+        db.AddTransaction(new TransactionRecord(0, d1, today.AddMonths(-2).Year, today.AddMonths(-2).Month, subCat.Id, 11.99m, "PRLV STREAMPLUS", false, "Manual", null, null));
+        db.AddTransaction(new TransactionRecord(0, d2, today.AddMonths(-1).Year, today.AddMonths(-1).Month, subCat.Id, 11.99m, "PRLV STREAMPLUS", false, "Manual", null, null));
+        db.AddTransaction(new TransactionRecord(0, d3, today.Year, today.Month, subCat.Id, 14.99m, "PRLV STREAMPLUS", false, "Manual", null, null));
+
+        var radar = SubscriptionRadarService.DetectSubscriptions(db);
+        var cand = Assert.Single(radar);
+        Assert.True(cand.HasPriceIncrease);
+        Assert.Equal(14.99m, cand.LatestAmount);
+        Assert.Equal(11.99m, cand.PreviousAmount);
+
+        // Forecast with low starting account balance + big upcoming recurring rent -> triggers belowThreshold
+        db.UpsertAccount(new AccountRecord(0, "Courant", "checking", 500m, "#4F46E5", "🏦", false, 0));
+        var nextDay = today.AddDays(3);
+        db.UpsertRecurring(new RecurringRecord(0, "Loyer", subCat.Id, 800m, "monthly", nextDay.Day, 1, today.AddMonths(-1).ToString("yyyy-MM-dd"), true, null));
+
+        var fc = CashflowForecastService.ComputeForecast(db, 30, 200m);
+        Assert.Equal(31, fc.Days.Count); // today (day 0) + 30 days ahead
+        Assert.True(fc.BelowThreshold);
+        Assert.True(fc.MinBalance < 200m);
+    }
+
+    [Fact]
+    public void UniversalImporter_ParsesOfxFitidQifAndManualCsvMapping()
+    {
+        var db = CreateDb("universal-import.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var cats = db.GetCategories();
+
+        var ofx = """
+            <OFX>
+            <STMTTRN>
+            <TRNTYPE>DEBIT
+            <DTPOSTED>20260412000000
+            <TRNAMT>-49.90
+            <FITID>FIT-998877
+            <NAME>BOULANGERIE PAUL
+            </STMTTRN>
+            </OFX>
+            """;
+        var ofxRows = BankImportUniversalService.ParseAnyBankContent("releve.ofx", ofx, cats, []);
+        Assert.Single(ofxRows);
+        Assert.Equal("2026-04-12", ofxRows[0].Date);
+        Assert.Equal(49.90m, ofxRows[0].Amount);
+        Assert.StartsWith("ofx:", ofxRows[0].ExternalHash);
+        // Re-parsing with the same FITID flags as duplicate
+        var ofxDup = BankImportUniversalService.ParseAnyBankContent("releve.ofx", ofx, cats, [ofxRows[0].ExternalHash]);
+        Assert.True(ofxDup[0].IsDuplicate);
+
+        var qif = """
+            !Type:Bank
+            D15/04/2026
+            T-32,50
+            PPHARMACIE CENTRALE
+            ^
+            """;
+        var qifRows = BankImportUniversalService.ParseAnyBankContent("export.qif", qif, cats, []);
+        Assert.Single(qifRows);
+        Assert.Equal("2026-04-15", qifRows[0].Date);
+        Assert.Equal(32.50m, qifRows[0].Amount);
+
+        var customCsv = "ColA|ColB|ColC\n2026-04-18|LIBELLE CUSTOM|-19,99\n";
+        var mapped = BankImportUniversalService.ParseCsvWithMapping(
+            customCsv,
+            new CsvColumnMapping("|", 0, 0, 1, 2, -1, -1),
+            cats,
+            []);
+        Assert.Single(mapped);
+        Assert.Equal(19.99m, mapped[0].Amount);
+        Assert.Equal("LIBELLE CUSTOM", mapped[0].Label);
+    }
+
+    [Fact]
+    public void AttachmentsReorderAndOllamaTools_WorkCleanly()
+    {
+        var db = CreateDb("att-tools.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var cats = db.GetCategories();
+        var food = cats.First(c => c.Name.Contains("Courses"));
+
+        // Reorder categories
+        var ids = cats.Take(3).Select(c => c.Id).Reverse().ToList();
+        db.ReorderCategories(ids);
+        var reordered = db.GetCategories();
+        Assert.True(reordered.First(c => c.Id == ids[0]).SortOrder < reordered.First(c => c.Id == ids[1]).SortOrder);
+
+        // Attachment copy & cleanup
+        var tx = db.AddTransaction(new TransactionRecord(0, "2026-05-01", 2026, 5, food.Id, 64.50m, "Ticket Fnac", false, "Manual", null, null));
+        var sampleFile = Path.Combine(_tempDir, "ticket.pdf");
+        File.WriteAllText(sampleFile, "%PDF-1.4 fake");
+        var att = db.AddAttachmentFromFile(tx.Id, sampleFile, "2028-05-01");
+        var storedPath = db.GetAttachmentFilePath(att.Id);
+        Assert.NotNull(storedPath);
+        Assert.True(File.Exists(storedPath!));
+        Assert.Single(db.GetAttachments(tx.Id));
+        db.DeleteAttachment(att.Id);
+        Assert.Empty(db.GetAttachments(tx.Id));
+        Assert.False(File.Exists(storedPath!));
+
+        // Ollama v2 read-only SQLite tool execution
+        using var args = System.Text.Json.JsonDocument.Parse("""{"query":"Fnac","year":2026}""");
+        var toolResult = OllamaService.ExecuteReadOnlyTool(db, "search_transactions", args.RootElement, 2026, 5);
+        Assert.Contains("Ticket Fnac", toolResult);
+        Assert.Contains("64", toolResult);
+    }
 }

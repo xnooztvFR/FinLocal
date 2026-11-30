@@ -1,9 +1,9 @@
 import { memo, useCallback, useMemo, useState } from 'react';
-import { Check, FileText, Upload } from 'lucide-react';
+import { Check, FileText, Sliders, Upload } from 'lucide-react';
 import { callHost } from '../api';
 import { formatMoney, formatShortDate } from '../format';
 import { useApp } from '../store';
-import type { CsvPreviewRow, YearSnapshot } from '../types';
+import type { CsvColumnMapping, CsvPreviewRow, RawCsvPreview, YearSnapshot } from '../types';
 import { Modal } from './ui';
 import { Select } from './Select';
 import { categoryOptions } from '../categories';
@@ -28,37 +28,64 @@ function labelKey(label: string): string {
     .join(' ');
 }
 
+interface PreviewResponse {
+  cancelled: boolean;
+  fileName?: string;
+  format?: string;
+  rows?: CsvPreviewRow[];
+  rawPreview?: RawCsvPreview | null;
+}
+
 export function ImportCsvModal({ onClose }: { onClose: () => void }) {
-  const { snapshot, currency, year, setSnapshot, toast, run } = useApp();
+  const { snapshot, accounts, refreshAccounts, currency, year, setSnapshot, toast, run } = useApp();
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [fileName, setFileName] = useState('');
+  const [format, setFormat] = useState('CSV');
   const [rows, setRows] = useState<Row[]>([]);
+  const [rawPreview, setRawPreview] = useState<RawCsvPreview | null>(null);
+  const [showMapping, setShowMapping] = useState(false);
+  const [mapping, setMapping] = useState<CsvColumnMapping>({
+    separator: ';',
+    headerRowIndex: 0,
+    dateCol: 0,
+    labelCol: 1,
+    amountCol: 2,
+    debitCol: -1,
+    creditCol: -1,
+  });
   const [tab, setTab] = useState<Tab>('new');
   const [visibleLimit, setVisibleLimit] = useState(60);
   const [busy, setBusy] = useState(false);
   const [added, setAdded] = useState(0);
+  const [dragActive, setDragActive] = useState(false);
+  const [accountId, setAccountId] = useState<number>(0);
+  const [learnRules, setLearnRules] = useState(true);
 
   const cats = useMemo(() => snapshot.categories.filter((c) => !c.isArchived), [snapshot.categories]);
   const incomeCats = useMemo(() => cats.filter((c) => c.section === 'income'), [cats]);
   const expenseCats = useMemo(() => cats.filter((c) => c.section !== 'income'), [cats]);
   const incomeOptions = useMemo(() => categoryOptions(incomeCats), [incomeCats]);
   const expenseOptions = useMemo(() => categoryOptions(expenseCats), [expenseCats]);
+  const activeAccounts = useMemo(() => accounts.filter((a) => !a.isArchived), [accounts]);
 
-  async function pick() {
-    setBusy(true);
-    const res = await run(
-      () => callHost<{ cancelled: boolean; fileName?: string; rows?: CsvPreviewRow[] }>('csv.pickAndPreview'),
-      'Lecture du relevé'
-    );
-    setBusy(false);
-    if (!res || res.cancelled || !res.rows) return;
-    if (res.rows.length === 0) {
-      toast('Aucune opération trouvée dans ce fichier. Vérifiez qu’il s’agit bien d’un export CSV de votre banque.', { kind: 'error' });
-      return;
+  function applyPreviewResponse(res: PreviewResponse) {
+    setFileName(res.fileName ?? 'relevé');
+    setFormat(res.format ?? 'CSV');
+    setRawPreview(res.rawPreview ?? null);
+    if (res.rawPreview) {
+      setMapping({
+        separator: res.rawPreview.detectedSeparator || ';',
+        headerRowIndex: 0,
+        dateCol: 0,
+        labelCol: Math.min(1, Math.max(0, res.rawPreview.headers.length - 1)),
+        amountCol: Math.min(2, Math.max(0, res.rawPreview.headers.length - 1)),
+        debitCol: -1,
+        creditCol: -1,
+      });
     }
-    setFileName(res.fileName ?? 'relevé.csv');
+    const list = res.rows ?? [];
     setRows(
-      res.rows.map((r, i) => ({
+      list.map((r, i) => ({
         ...r,
         key: `${r.externalHash}-${i}`,
         categoryId: r.suggestedCategoryId ?? 0,
@@ -67,7 +94,66 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
     );
     setTab('new');
     setVisibleLimit(60);
+    setShowMapping(list.length === 0 && Boolean(res.rawPreview));
     setStep(2);
+    if (list.length === 0 && res.rawPreview) {
+      toast('Format CSV non reconnu automatiquement — configurez les colonnes manuellement ci-dessous.', { kind: 'info' });
+    }
+  }
+
+  async function pick() {
+    setBusy(true);
+    const res = await run(() => callHost<PreviewResponse>('csv.pickAndPreview'), 'Lecture du relevé');
+    setBusy(false);
+    if (!res || res.cancelled) return;
+    if ((!res.rows || res.rows.length === 0) && !res.rawPreview) {
+      toast('Aucune opération trouvée dans ce fichier. Formats acceptés : CSV, OFX, QFX, QIF.', { kind: 'error' });
+      return;
+    }
+    applyPreviewResponse(res);
+  }
+
+  async function handleDroppedFile(file: File) {
+    if (file.size > 25 * 1024 * 1024) {
+      toast('Le fichier dépasse la taille maximale autorisée (25 Mo).', { kind: 'error' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const content = await file.text();
+      const res = await run(
+        () => callHost<PreviewResponse>('csv.previewDrop', { fileName: file.name, content }),
+        'Lecture du fichier'
+      );
+      if (!res || res.cancelled) return;
+      if ((!res.rows || res.rows.length === 0) && !res.rawPreview) {
+        toast('Aucune opération trouvée dans ce fichier.', { kind: 'error' });
+        return;
+      }
+      applyPreviewResponse(res);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyManualMapping() {
+    setBusy(true);
+    const res = await run(
+      () => callHost<{ fileName: string; rows: CsvPreviewRow[] }>('csv.reparseWithMapping', { mapping }),
+      'Mapping CSV'
+    );
+    setBusy(false);
+    if (!res) return;
+    setRows(
+      res.rows.map((r, i) => ({
+        ...r,
+        key: `${r.externalHash}-${i}`,
+        categoryId: r.suggestedCategoryId ?? 0,
+        include: !r.isDuplicate,
+      }))
+    );
+    setShowMapping(false);
+    toast(`${res.rows.length} opération(s) extraites avec votre mapping.`);
   }
 
   const fresh = useMemo(() => rows.filter((r) => !r.isDuplicate), [rows]);
@@ -109,13 +195,23 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
       () =>
         callHost<{ added: number; snapshot: YearSnapshot }>('csv.commit', {
           year,
-          rows: ready.map((r) => ({ date: r.date, label: r.label, amount: Math.abs(r.amount), categoryId: r.categoryId, externalHash: r.externalHash })),
+          accountId: accountId > 0 ? accountId : null,
+          learnRules,
+          rows: ready.map((r) => ({
+            date: r.date,
+            label: r.label,
+            amount: Math.abs(r.amount),
+            categoryId: r.categoryId,
+            externalHash: r.externalHash,
+            tag: r.suggestedTag ?? null,
+          })),
         }),
       'Import'
     );
     setBusy(false);
     if (!res) return;
     setSnapshot(res.snapshot);
+    await refreshAccounts();
     setAdded(res.added);
     setStep(3);
   }
@@ -124,18 +220,17 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal
-      title="Importer un relevé"
+      title="Importer un relevé bancaire"
       wide
       onClose={onClose}
       bodyClassName="import-body"
       footer={
         step === 2 ? (
           <>
-            <div className="grow muted" style={{ fontSize: 14 }}>
-              {todo.length > 0
-                ? `${todo.length} opération(s) sans catégorie ne seront pas importées.`
-                : 'Les catégories proposées viennent de vos libellés et imports précédents.'}
-            </div>
+            <label className="row grow muted" style={{ fontSize: 13, gap: 8, cursor: 'pointer' }}>
+              <input type="checkbox" checked={learnRules} onChange={(e) => setLearnRules(e.target.checked)} style={{ accentColor: 'var(--accent)' }} />
+              <span>Mémoriser mes catégories (Smart Rules)</span>
+            </label>
             <button className="btn btn-ghost" onClick={onClose}>Annuler</button>
             <button className="btn btn-primary" onClick={commit} disabled={busy || ready.length === 0}>
               Importer {ready.length} opération{ready.length > 1 ? 's' : ''}
@@ -158,34 +253,120 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
       </ol>
 
       {step === 1 && (
-        <div className="empty" style={{ padding: '40px 20px' }}>
+        <div
+          className={`empty drop-zone ${dragActive ? 'drag-over' : ''}`}
+          style={{ padding: '40px 20px' }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragActive(false);
+            const file = e.dataTransfer.files?.[0];
+            if (file) handleDroppedFile(file);
+          }}
+        >
           <div className="avatar tone-fixed" style={{ width: 56, height: 56 }}>
             <Upload size={24} />
           </div>
-          <strong>Choisissez l’export CSV de votre banque</strong>
-          <span style={{ maxWidth: 460 }}>
-            Téléchargez le relevé au format CSV depuis votre espace bancaire. FinLocal reconnaît les formats des banques françaises et ignore
-            les opérations déjà importées.
+          <strong>Glissez un relevé bancaire ici (CSV, OFX, QFX, QIF)</strong>
+          <span style={{ maxWidth: 480 }}>
+            FinLocal reconnaît les exports CSV des banques françaises, les formats standards OFX/QFX (identifiant FITID anti-doublon) et QIF, ainsi que vos Smart Rules apprises.
           </span>
           <button className="btn btn-primary" onClick={pick} disabled={busy} autoFocus style={{ marginTop: 8 }}>
-            <FileText size={16} /> {busy ? 'Lecture…' : 'Choisir un fichier CSV'}
+            <FileText size={16} /> {busy ? 'Lecture…' : 'Choisir un fichier (.csv, .ofx, .qif)'}
           </button>
         </div>
       )}
 
       {step === 2 && (
         <>
-          <div className="well row" style={{ padding: '14px 18px', gap: 16 }}>
-            <div className="grow" style={{ fontSize: 15, lineHeight: 1.5 }}>
-              <strong style={{ fontWeight: 600 }}>{fileName}</strong> contient {rows.length} opération{rows.length > 1 ? 's' : ''}.
-              <br />
+          <div className="well row" style={{ padding: '12px 16px', gap: 12, flexWrap: 'wrap' }}>
+            <div className="grow" style={{ fontSize: 14, lineHeight: 1.45 }}>
+              <strong style={{ fontWeight: 600 }}>{fileName}</strong>{' '}
+              <span className="pill pill-accent" style={{ fontSize: 10 }}>{format}</span> · {rows.length} opération{rows.length > 1 ? 's' : ''}{' '}
               <span className="muted">
-                {fresh.length} nouvelle{fresh.length > 1 ? 's' : ''}
-                {dups.length > 0 ? `, ${dups.length} déjà dans FinLocal (ignorée${dups.length > 1 ? 's' : ''})` : ''}.
+                ({fresh.length} nouvelle{fresh.length > 1 ? 's' : ''}{dups.length > 0 ? `, ${dups.length} doublon${dups.length > 1 ? 's' : ''}` : ''})
               </span>
             </div>
-            <button className="btn btn-sm btn-surface" onClick={pick} disabled={busy}>Choisir un autre fichier</button>
+            {activeAccounts.length > 0 && (
+              <div style={{ width: 200 }}>
+                <Select<number>
+                  ariaLabel="Compte cible"
+                  size="sm"
+                  value={accountId}
+                  onChange={setAccountId}
+                  options={[{ value: 0, label: 'Compte (aucun)', icon: '🏦' }, ...activeAccounts.map((a) => ({ value: a.id, label: a.name, icon: a.icon || '🏦' }))]}
+                />
+              </div>
+            )}
+            {rawPreview && (
+              <button className="btn btn-sm" onClick={() => setShowMapping((v) => !v)}>
+                <Sliders size={14} /> {showMapping ? 'Masquer mapping' : 'Mapper colonnes'}
+              </button>
+            )}
+            <button className="btn btn-sm btn-surface" onClick={pick} disabled={busy}>Autre fichier</button>
           </div>
+
+          {/* #15 Assistant de mapping CSV manuel */}
+          {showMapping && rawPreview && (
+            <div className="well stack" style={{ gap: 10, border: '1px solid var(--accent)' }}>
+              <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+                <label className="field" style={{ width: 100 }}>
+                  Séparateur
+                  <select className="input" style={{ height: 34 }} value={mapping.separator} onChange={(e) => setMapping({ ...mapping, separator: e.target.value })}>
+                    <option value=";">Point-virgule (;)</option>
+                    <option value=",">Virgule (,)</option>
+                    <option value={'\t'}>Tabulation</option>
+                  </select>
+                </label>
+                <label className="field" style={{ flex: 1, minWidth: 120 }}>
+                  Colonne Date
+                  <select className="input" style={{ height: 34 }} value={mapping.dateCol} onChange={(e) => setMapping({ ...mapping, dateCol: Number(e.target.value) })}>
+                    {rawPreview.headers.map((h, i) => <option key={i} value={i}>{i + 1}. {h || `Col ${i + 1}`}</option>)}
+                  </select>
+                </label>
+                <label className="field" style={{ flex: 1, minWidth: 120 }}>
+                  Colonne Libellé
+                  <select className="input" style={{ height: 34 }} value={mapping.labelCol} onChange={(e) => setMapping({ ...mapping, labelCol: Number(e.target.value) })}>
+                    {rawPreview.headers.map((h, i) => <option key={i} value={i}>{i + 1}. {h || `Col ${i + 1}`}</option>)}
+                  </select>
+                </label>
+                <label className="field" style={{ flex: 1, minWidth: 120 }}>
+                  Montant unique
+                  <select className="input" style={{ height: 34 }} value={mapping.amountCol} onChange={(e) => setMapping({ ...mapping, amountCol: Number(e.target.value) })}>
+                    <option value={-1}>(Débit/Crédit séparés)</option>
+                    {rawPreview.headers.map((h, i) => <option key={i} value={i}>{i + 1}. {h || `Col ${i + 1}`}</option>)}
+                  </select>
+                </label>
+                {mapping.amountCol === -1 && (
+                  <>
+                    <label className="field" style={{ width: 120 }}>
+                      Débit
+                      <select className="input" style={{ height: 34 }} value={mapping.debitCol} onChange={(e) => setMapping({ ...mapping, debitCol: Number(e.target.value) })}>
+                        <option value={-1}>—</option>
+                        {rawPreview.headers.map((h, i) => <option key={i} value={i}>{i + 1}. {h || `Col ${i + 1}`}</option>)}
+                      </select>
+                    </label>
+                    <label className="field" style={{ width: 120 }}>
+                      Crédit
+                      <select className="input" style={{ height: 34 }} value={mapping.creditCol} onChange={(e) => setMapping({ ...mapping, creditCol: Number(e.target.value) })}>
+                        <option value={-1}>—</option>
+                        {rawPreview.headers.map((h, i) => <option key={i} value={i}>{i + 1}. {h || `Col ${i + 1}`}</option>)}
+                      </select>
+                    </label>
+                  </>
+                )}
+              </div>
+              <div className="row">
+                <span className="faint" style={{ fontSize: 12 }}>{rawPreview.totalLines} lignes détectées</span>
+                <div className="grow" />
+                <button className="btn btn-primary btn-sm" onClick={applyManualMapping} disabled={busy}>Appliquer le mapping</button>
+              </div>
+            </div>
+          )}
 
           <div className="tabs" role="tablist" aria-label="Filtrer">
             <button role="tab" aria-selected={tab === 'new'} onClick={() => { setTab('new'); setVisibleLimit(60); }}>Nouvelles {fresh.length}</button>
@@ -200,7 +381,7 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
           </div>
 
           <div
-            style={{ maxHeight: '44vh', overflow: 'auto', margin: '0 -4px', padding: '0 4px' }}
+            style={{ maxHeight: '42vh', overflow: 'auto', margin: '0 -4px', padding: '0 4px' }}
             onScroll={(e) => {
               const el = e.currentTarget;
               if (visibleLimit < visible.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 180) {
@@ -251,7 +432,7 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
           <strong>
             {added} opération{added > 1 ? 's' : ''} importée{added > 1 ? 's' : ''}
           </strong>
-          <span>Les totaux de l’année et vos budgets sont déjà à jour.</span>
+          <span>Les totaux, vos comptes et vos Smart Rules sont à jour.</span>
         </div>
       )}
     </Modal>
@@ -287,6 +468,7 @@ const CsvTableRow = memo(function CsvTableRow({
       <td className="muted">{formatShortDate(r.date)}</td>
       <td style={{ fontWeight: 500, maxWidth: 320, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.label}>
         {r.label}
+        {r.suggestedTag && <span className="tag-inline"> #{r.suggestedTag}</span>}
       </td>
       <td>
         {r.isDuplicate ? (

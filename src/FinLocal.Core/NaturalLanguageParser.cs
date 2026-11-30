@@ -43,10 +43,19 @@ public static partial class NaturalLanguageParser
             ["vacance", "voyage"]),
     ];
 
-    public static ParsedQuickEntry ParseOffline(string input, List<CategoryRecord> categories, DateOnly? today = null)
+    public static ParsedQuickEntry ParseOffline(string input, List<CategoryRecord> categories, DateOnly? today = null, List<CategorizationRuleRecord>? rules = null)
     {
         var now = today ?? DateOnly.FromDateTime(DateTime.Today);
         var raw = (input ?? "").Trim();
+
+        // 0. Extraire les #tags (#vacances, #pro, #japon) avant l'analyse du montant et du libellé
+        var tags = new List<string>();
+        foreach (Match tm in HashtagRegex().Matches(raw))
+        {
+            var tg = tm.Groups[1].Value.Trim().ToLowerInvariant();
+            if (tg.Length > 0 && !tags.Contains(tg)) tags.Add(tg);
+        }
+        raw = HashtagRegex().Replace(raw, " ").Trim();
         var norm = BudgetExcelService.Normalize(raw);
 
         // 1. Extract date hints first and remove matched date span so date digits are never mistaken for amounts
@@ -139,8 +148,25 @@ public static partial class NaturalLanguageParser
         if (string.IsNullOrWhiteSpace(label))
             label = "Opération";
 
-        // 4. Match category
-        var (cat, score2) = MatchCategory(norm, categories, explicitIncome);
+        // 4. Match category (Smart Rules apprises en priorité, puis dictionnaire hors-ligne)
+        CategoryRecord? cat = null;
+        double score2 = 0;
+        if (rules is { Count: > 0 })
+        {
+            var matched = FinLocalDatabase.MatchRule(label, explicitIncome, rules);
+            if (matched is not null)
+            {
+                cat = categories.FirstOrDefault(c => c.Id == matched.CategoryId);
+                if (cat is not null)
+                {
+                    score2 = 0.94;
+                    if (!string.IsNullOrWhiteSpace(matched.Tag) && !tags.Contains(matched.Tag.ToLowerInvariant()))
+                        tags.Add(matched.Tag.ToLowerInvariant());
+                }
+            }
+        }
+        if (cat is null)
+            (cat, score2) = MatchCategory(norm, categories, explicitIncome);
 
         return new ParsedQuickEntry(
             Amount: Math.Round(Math.Abs(amount), 2),
@@ -149,7 +175,8 @@ public static partial class NaturalLanguageParser
             Label: char.ToUpper(label[0]) + label[1..],
             Date: date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             UsedAi: false,
-            Confidence: score2);
+            Confidence: score2,
+            Tags: tags.Count > 0 ? tags : null);
     }
 
     public static (CategoryRecord? Category, double Score) MatchCategory(string normalizedText, List<CategoryRecord> categories, bool preferIncome)
@@ -237,6 +264,9 @@ public static partial class NaturalLanguageParser
 
     [GeneratedRegex(@"\b(euros?|eur|dollars?|usd|cad|chf)\b|€|\$|£", RegexOptions.IgnoreCase)]
     private static partial Regex CurrencyTokenRegex();
+
+    [GeneratedRegex(@"#([\p{L}\p{N}_\-]{1,40})")]
+    private static partial Regex HashtagRegex();
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex MultiSpaceRegex();

@@ -11,6 +11,15 @@ export interface CategoryRecord {
   color: string;
   isArchived: boolean;
   icon: string;
+  rolloverEnabled?: boolean;
+}
+
+export interface TransactionSplitRecord {
+  id: number;
+  transactionId: number;
+  categoryId: number;
+  amount: number;
+  label: string;
 }
 
 export interface TransactionRecord {
@@ -25,6 +34,12 @@ export interface TransactionRecord {
   source: string;
   installmentPlanId: number | null;
   externalHash: string | null;
+  accountId?: number | null;
+  isInternalTransfer?: boolean;
+  linkedTransactionId?: number | null;
+  tags?: string[] | null;
+  splits?: TransactionSplitRecord[] | null;
+  attachmentCount?: number;
 }
 
 export interface TransferRuleItem {
@@ -64,6 +79,16 @@ export interface AppSettings {
   onboarded: boolean;
   displayName: string;
   tourCompleted: boolean;
+  autoLockMinutes: number;
+  privacyMode: boolean;
+  dashboardLayout: string;
+}
+
+export interface VaultStatus {
+  isEncrypted: boolean;
+  isLocked: boolean;
+  windowsHelloEnabled: boolean;
+  autoLockMinutes: number;
 }
 
 export interface DashboardDailyData {
@@ -75,6 +100,7 @@ export interface CategoryMonthlyCell {
   total: number;
   transactionCount: number;
   hasDetailedTransactions: boolean;
+  rolloverCarry?: number;
 }
 
 export interface CategoryYearRow {
@@ -111,13 +137,15 @@ export interface YearSnapshot {
 }
 
 export interface BootstrapPayload {
+  locked?: boolean;
+  vault?: VaultStatus;
   version: string;
   repoUrl: string;
   dbPath: string;
-  desktopBudgetPath: string | null;
-  hasCategories: boolean;
-  settings: AppSettings;
-  yearSnapshot: YearSnapshot;
+  desktopBudgetPath?: string | null;
+  hasCategories?: boolean;
+  settings?: AppSettings;
+  yearSnapshot?: YearSnapshot;
   recurringGenerated?: number;
 }
 
@@ -137,6 +165,7 @@ export interface ParsedQuickEntry {
   date: string;
   usedAi: boolean;
   confidence: number;
+  tags?: string[] | null;
 }
 
 export interface CsvPreviewRow {
@@ -148,6 +177,25 @@ export interface CsvPreviewRow {
   suggestedCategoryName: string;
   externalHash: string;
   isDuplicate: boolean;
+  suggestedTag?: string | null;
+}
+
+export interface RawCsvPreview {
+  fileName: string;
+  detectedSeparator: string;
+  headers: string[];
+  sampleRows: string[][];
+  totalLines: number;
+}
+
+export interface CsvColumnMapping {
+  separator: string;
+  headerRowIndex: number;
+  dateCol: number;
+  labelCol: number;
+  amountCol: number;
+  debitCol: number;
+  creditCol: number;
 }
 
 export interface OllamaStatus {
@@ -170,6 +218,7 @@ export interface UpdateCheckResult {
 export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
+  toolsUsed?: string[];
 }
 
 export interface ExcelImportResult {
@@ -204,4 +253,108 @@ export interface RecurringItem {
   isActive: boolean;
   lastGenerated: string | null;
   nextDate?: string | null;
+}
+
+export type AccountType = 'checking' | 'joint' | 'savings' | 'investment' | 'cash' | 'loan';
+
+export interface AccountRecord {
+  id: number;
+  name: string;
+  type: AccountType;
+  initialBalance: number;
+  color: string;
+  icon: string;
+  isArchived: boolean;
+  sortOrder: number;
+  currentBalance: number;
+}
+
+export interface NetWorthPoint {
+  month: number;
+  totalAssets: number;
+  totalLiabilities: number;
+  netWorth: number;
+}
+
+export interface CategorizationRule {
+  id: number;
+  pattern: string;
+  categoryId: number;
+  cleanLabel: string;
+  tag: string;
+  isIncome: boolean;
+  hitCount: number;
+  isActive: boolean;
+}
+
+export interface TagSummary {
+  id: number;
+  name: string;
+  color: string;
+  transactionCount: number;
+  totalExpense: number;
+  totalIncome: number;
+}
+
+export interface AttachmentRecord {
+  id: number;
+  transactionId: number;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  warrantyUntil: string | null;
+  createdAt: string;
+}
+
+export interface SubscriptionCandidate {
+  merchantKey: string;
+  displayName: string;
+  categoryId: number | null;
+  latestAmount: number;
+  previousAmount: number;
+  annualCost: number;
+  occurrences: number;
+  lastDate: string;
+  hasPriceIncrease: boolean;
+  alreadyRecurring: boolean;
+}
+
+export interface CashflowForecastDay {
+  date: string;
+  projectedBalance: number;
+  delta: number;
+  events: string[];
+}
+
+export interface CashflowForecastResult {
+  startingBalance: number;
+  minBalance: number;
+  minBalanceDate: string | null;
+  threshold: number;
+  belowThreshold: boolean;
+  dailyVariableAverage: number;
+  days: CashflowForecastDay[];
+}
+
+export interface MultiYearSummary {
+  year: number;
+  totalIncome: number;
+  totalFixed: number;
+  totalVariable: number;
+  netSavings: number;
+  savingsRatePct: number;
+}
+
+export interface DailyHeatmapPoint {
+  date: string;
+  amount: number;
+  count: number;
+}
+
+export interface ReceiptOcrResult {
+  amount: number | null;
+  date: string | null;
+  label: string | null;
+  suggestedCategoryId: number | null;
+  usedAi: boolean;
 }

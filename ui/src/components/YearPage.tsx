@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Copy, Download, FileSpreadsheet, Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Copy, Download, FileSpreadsheet, GripVertical, Plus } from 'lucide-react';
 import { callHost } from '../api';
 import { capitalize, evalSimpleAmount, formatMoney, MONTHS_LONG, MONTHS_SHORT, sectionColorVar, sectionLabel, toEditable } from '../format';
 import { activeMonthCount, lastElapsedMonth, useApp } from '../store';
@@ -23,6 +23,45 @@ export function YearPage() {
   const [view, setView] = useState<View>(() => (localStorage.getItem('fl.yearView') as View) || 'category');
   const [editing, setEditing] = useState<Editing | null>(null);
   const [catModal, setCatModal] = useState<CategoryRecord | null>(null);
+  const [dragCat, setDragCat] = useState<{ id: number; section: CategorySection } | null>(null);
+  const [dragOverId, setDragOverId] = useState<number | null>(null);
+  const [showBudgetDiff, setShowBudgetDiff] = useState(false);
+
+  async function reorderWithinSection(section: CategorySection, draggedId: number, targetId: number) {
+    if (draggedId === targetId) return;
+    const sec = sections.find((s) => s.section === section);
+    if (!sec) return;
+    const ids = sec.rows.map((r) => r.category.id);
+    const fromIdx = ids.indexOf(draggedId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, draggedId);
+    const snap = await run(() => callHost<YearSnapshot>('categories.reorder', { orderedIds: ids, year }), 'Réorganisation');
+    if (snap) {
+      setSnapshot(snap);
+      toast('Ordre des catégories enregistré.');
+    }
+  }
+
+  async function pasteCellValue(catId: number, mo: number, value: number) {
+    const row = snapshot.rows.find((r) => r.category.id === catId);
+    if (!row) return;
+    const old = row.months[mo - 1].total;
+    if (Math.abs(value - old) < 0.005) return;
+    const snap = await run(() => callHost<YearSnapshot>('budget.setCell', { categoryId: catId, year, month: mo, amount: value }), 'Collage');
+    if (!snap) return;
+    setSnapshot(snap);
+    toast(`${row.category.name}, ${MONTHS_LONG[mo - 1]} : ${formatMoney(value, currency)}`, {
+      action: {
+        label: 'Annuler',
+        run: async () => {
+          const back = await run(() => callHost<YearSnapshot>('budget.setCell', { categoryId: catId, year, month: mo, amount: old }));
+          if (back) setSnapshot(back);
+        },
+      },
+    });
+  }
 
   useEffect(() => {
     try {
@@ -283,6 +322,27 @@ export function YearPage() {
                   onOpenCategory={() => setCatModal(row.category)}
                   onSeeOps={() => navigate('operations', { categoryId: row.category.id, month })}
                   delta={prevHas && prevRowTotals.has(row.category.id) ? pctDelta(sumTo(row.months.map((c) => c.total)), prevRowTotals.get(row.category.id)!) : null}
+                  dragOver={dragOverId === row.category.id}
+                  onDragStart={() => setDragCat({ id: row.category.id, section: sec.section })}
+                  onDragOver={(e) => {
+                    if (dragCat && dragCat.section === sec.section && dragCat.id !== row.category.id) {
+                      e.preventDefault();
+                      setDragOverId(row.category.id);
+                    }
+                  }}
+                  onDragLeave={() => setDragOverId((id) => (id === row.category.id ? null : id))}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverId(null);
+                    if (dragCat && dragCat.section === sec.section) {
+                      reorderWithinSection(sec.section, dragCat.id, row.category.id);
+                    }
+                    setDragCat(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragCat(null);
+                    setDragOverId(null);
+                  }}
                 />
               ))}
             </section>
@@ -349,10 +409,14 @@ export function YearPage() {
           sections={sections}
           month={month}
           editing={editing}
+          showBudgetDiff={showBudgetDiff}
+          onToggleBudgetDiff={() => setShowBudgetDiff((v) => !v)}
           onEdit={startEdit}
           onCommit={commit}
           onCancel={() => setEditing(null)}
           onPickMonth={setMonth}
+          onPasteCell={pasteCellValue}
+          onReorder={reorderWithinSection}
         />
       )}
       </div>
@@ -408,18 +472,55 @@ interface RowProps {
   onOpenCategory: () => void;
   onSeeOps: () => void;
   delta: number | null;
+  dragOver: boolean;
+  onDragStart: () => void;
+  onDragOver: (e: React.DragEvent) => void;
+  onDragLeave: () => void;
+  onDrop: (e: React.DragEvent) => void;
+  onDragEnd: () => void;
 }
 
-function CategoryRow({ row, month, last, activeCount, editing, onEdit, onCommit, onCancel, onPickMonth, onOpenCategory, onSeeOps, delta }: RowProps) {
+function CategoryRow({
+  row,
+  month,
+  last,
+  activeCount,
+  editing,
+  onEdit,
+  onCommit,
+  onCancel,
+  onPickMonth,
+  onOpenCategory,
+  onSeeOps,
+  delta,
+  dragOver,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
+}: RowProps) {
   const { currency } = useApp();
   const cell = row.months[month - 1];
   const max = Math.max(1, ...row.months.map((c) => Math.abs(c.total)));
   const cat = row.category;
-  const over = cat.section !== 'income' && cat.monthlyBudget > 0 && cell.total > cat.monthlyBudget;
+  const effectiveBudget = cat.monthlyBudget + (cat.rolloverEnabled ? cell.rolloverCarry ?? 0 : 0);
+  const over = cat.section !== 'income' && cat.monthlyBudget > 0 && cell.total > effectiveBudget;
 
   return (
-    <div className="year-grid year-row num">
+    <div
+      className={`year-grid year-row num ${dragOver ? 'drag-over' : ''}`}
+      draggable={!editing}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
+    >
       <div className="name">
+        <span className="drag-handle" title="Glisser pour réordonner">
+          <GripVertical size={14} />
+        </span>
         <span className="ico sm" style={{ background: sectionWash(cat.section) }}>{catIcon(cat)}</span>
         <button onClick={onOpenCategory} title="Modifier la catégorie">{cat.name}</button>
       </div>
@@ -589,28 +690,69 @@ function FullGrid({
   sections,
   month,
   editing,
+  showBudgetDiff,
+  onToggleBudgetDiff,
   onEdit,
   onCommit,
   onCancel,
   onPickMonth,
+  onPasteCell,
+  onReorder,
 }: {
   sections: { section: CategorySection; rows: CategoryYearRow[]; monthTotals: number[]; total: number }[];
   month: number;
   editing: Editing | null;
+  showBudgetDiff: boolean;
+  onToggleBudgetDiff: () => void;
   onEdit: (row: CategoryYearRow, mo: number) => void;
   onCommit: (draft: string, next?: 'down' | 'right' | 'up') => void;
   onCancel: () => void;
   onPickMonth: (m: number) => void;
+  onPasteCell: (catId: number, mo: number, value: number) => Promise<void>;
+  onReorder: (section: CategorySection, draggedId: number, targetId: number) => Promise<void>;
 }) {
-  const { snapshot, currency } = useApp();
+  const { snapshot, currency, toast } = useApp();
+  const [copiedVal, setCopiedVal] = useState<number | null>(null);
+  const [dragRow, setDragRow] = useState<{ id: number; section: CategorySection } | null>(null);
+  const [dragTarget, setDragTarget] = useState<number | null>(null);
   const fmt = (v: number) => (v === 0 ? '—' : formatMoney(v, currency, { decimals: 'auto' }));
 
+  function handleCellKeyDown(e: React.KeyboardEvent, row: CategoryYearRow, mo: number) {
+    const val = row.months[mo - 1].total;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+      e.preventDefault();
+      setCopiedVal(val);
+      navigator.clipboard?.writeText(String(val)).catch(() => undefined);
+      toast(`Copié : ${formatMoney(val, currency)}`, { duration: 1800 });
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+      e.preventDefault();
+      if (copiedVal !== null) {
+        onPasteCell(row.category.id, mo, copiedVal);
+      } else {
+        navigator.clipboard?.readText().then((txt) => {
+          const parsed = evalSimpleAmount(txt);
+          if (parsed !== null) onPasteCell(row.category.id, mo, parsed);
+        }).catch(() => undefined);
+      }
+    }
+  }
+
   return (
-    <section className="card" style={{ padding: '8px 20px 16px', overflowX: 'auto' }}>
+    <section className="card" style={{ padding: '12px 20px 16px', overflowX: 'auto' }}>
+      <div className="row" style={{ marginBottom: 10, gap: 10, flexWrap: 'wrap' }}>
+        <span className="faint" style={{ fontSize: 12 }}>
+          Glissez une catégorie pour la réordonner · Ctrl+C / Ctrl+V pour copier-coller une cellule.
+        </span>
+        <div className="grow" />
+        <label className="row" style={{ gap: 8, fontSize: 13, cursor: 'pointer', fontWeight: 550 }}>
+          <input type="checkbox" checked={showBudgetDiff} onChange={onToggleBudgetDiff} />
+          <span>Afficher les écarts vs plafonds</span>
+        </label>
+      </div>
       <table className="full-grid">
         <thead>
           <tr>
-            <th style={{ minWidth: 190 }}>Catégorie</th>
+            <th style={{ minWidth: 200 }}>Catégorie</th>
             {MONTHS_SHORT.map((m, i) => (
               <th key={m} className={i + 1 === month ? 'cur' : ''}>
                 <button className="link-btn" style={{ color: 'inherit', fontSize: 12, fontWeight: 600 }} onClick={() => onPickMonth(i + 1)}>
@@ -633,18 +775,63 @@ function FullGrid({
                 </td>
               </tr>
               {sec.rows.map((row) => (
-                <tr key={row.category.id}>
-                  <td style={{ fontWeight: 500 }}>{row.category.name}</td>
+                <tr
+                  key={row.category.id}
+                  className={dragTarget === row.category.id ? 'drag-over' : undefined}
+                  draggable
+                  onDragStart={() => setDragRow({ id: row.category.id, section: sec.section })}
+                  onDragOver={(e) => {
+                    if (dragRow && dragRow.section === sec.section && dragRow.id !== row.category.id) {
+                      e.preventDefault();
+                      setDragTarget(row.category.id);
+                    }
+                  }}
+                  onDragLeave={() => setDragTarget((t) => (t === row.category.id ? null : t))}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragTarget(null);
+                    if (dragRow && dragRow.section === sec.section) {
+                      onReorder(sec.section, dragRow.id, row.category.id);
+                    }
+                    setDragRow(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragRow(null);
+                    setDragTarget(null);
+                  }}
+                >
+                  <td style={{ fontWeight: 500 }}>
+                    <span className="row" style={{ gap: 6 }}>
+                      <GripVertical size={13} className="faint" style={{ cursor: 'grab', flexShrink: 0 }} />
+                      <span>{row.category.name}</span>
+                    </span>
+                  </td>
                   {row.months.map((c, i) => {
                     const isEd = editing?.catId === row.category.id && editing.month === i + 1;
+                    const budget = row.category.monthlyBudget + (row.category.rolloverEnabled ? c.rolloverCarry ?? 0 : 0);
+                    const hasBudget = row.category.section !== 'income' && row.category.monthlyBudget > 0;
+                    const diff = budget - c.total;
                     return (
                       <td key={i} className={i + 1 === month ? 'cur' : ''} style={{ position: 'relative' }}>
                         {isEd ? (
                           <CellEditor key={`${row.category.id}-${i + 1}`} row={row} month={i + 1} onCommit={onCommit} onCancel={onCancel} compact />
                         ) : (
-                          <button className="gcell" onClick={() => onEdit(row, i + 1)} style={c.total === 0 ? { color: 'var(--ink-3)' } : undefined}>
-                            {fmt(c.total)}
-                            {c.hasDetailedTransactions && <span aria-hidden="true" style={{ display: 'inline-block', width: 5, height: 5, borderRadius: '50%', background: 'var(--accent)', marginLeft: 4, verticalAlign: 'middle' }} />}
+                          <button
+                            className="gcell"
+                            onClick={() => onEdit(row, i + 1)}
+                            onKeyDown={(e) => handleCellKeyDown(e, row, i + 1)}
+                            style={c.total === 0 ? { color: 'var(--ink-3)' } : undefined}
+                            title={hasBudget ? `Plafond : ${formatMoney(budget, currency)}` : undefined}
+                          >
+                            <div>
+                              {fmt(c.total)}
+                              {c.hasDetailedTransactions && <span aria-hidden="true" style={{ display: 'inline-block', width: 5, height: 5, borderRadius: '50%', background: 'var(--accent)', marginLeft: 4, verticalAlign: 'middle' }} />}
+                            </div>
+                            {showBudgetDiff && hasBudget && c.total > 0 && (
+                              <div style={{ fontSize: 10, fontWeight: 650, color: diff >= 0 ? 'var(--pos)' : 'var(--neg)' }}>
+                                {diff >= 0 ? `+${formatMoney(diff, currency, { decimals: 'none' })}` : `−${formatMoney(Math.abs(diff), currency, { decimals: 'none' })}`}
+                              </div>
+                            )}
                           </button>
                         )}
                       </td>
@@ -674,7 +861,7 @@ function FullGrid({
         </tbody>
       </table>
       <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>
-        Cliquez une cellule pour saisir. Tab passe au mois suivant, Entrée à la ligne suivante. Le point bleu signale des opérations datées.
+        Cliquez une cellule pour saisir. Tab passe au mois suivant, Entrée à la ligne suivante. Ctrl+C / Ctrl+V copie et colle un montant. Le point bleu signale des opérations datées.
       </p>
     </section>
   );

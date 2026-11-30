@@ -25,6 +25,32 @@ export function Modal({ title, onClose, children, footer, wide, locked, headExtr
     return () => prev?.focus?.();
   }, []);
 
+  // #14 : Focus Trap complet (Tab / Maj+Tab reste piégé à l'intérieur de la modale)
+  useEffect(() => {
+    const onTab = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !ref.current) return;
+      const focusables = [
+        ...ref.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        ),
+      ].filter((el) => el.offsetParent !== null);
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !ref.current.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !ref.current.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onTab);
+    return () => window.removeEventListener('keydown', onTab);
+  }, []);
+
   useEffect(() => {
     if (locked || !onClose) return;
     const onKey = (e: KeyboardEvent) => {
@@ -136,5 +162,44 @@ export function IconTile({ icon: Icon, color, size = 28 }: { icon: React.Compone
     <span className="icon-tile" aria-hidden="true" style={{ width: size, height: size, background: color }}>
       <Icon size={Math.round(size * 0.58)} strokeWidth={2.2} />
     </span>
+  );
+}
+
+/** Rendu Markdown minimal et 100 % sûr (sans injection HTML) : titres, **gras**, `code`, listes à puces. */
+export function MiniMarkdown({ text }: { text: string }) {
+  const inline = (line: string) =>
+    line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
+      if (part.startsWith('**') && part.endsWith('**')) return <strong key={i}>{part.slice(2, -2)}</strong>;
+      if (part.startsWith('`') && part.endsWith('`'))
+        return (
+          <code key={i} style={{ background: 'var(--panel-2)', padding: '1px 5px', borderRadius: 6, fontSize: '0.9em' }}>
+            {part.slice(1, -1)}
+          </code>
+        );
+      return <span key={i}>{part}</span>;
+    });
+  return (
+    <div style={{ whiteSpace: 'normal', display: 'flex', flexDirection: 'column', gap: 3 }}>
+      {text.split(/\r?\n/).map((raw, i) => {
+        const line = raw.trimEnd();
+        if (!line.trim()) return <div key={i} style={{ height: 5 }} />;
+        const h = line.match(/^#{1,6}\s+(.*)$/);
+        if (h)
+          return (
+            <div key={i} style={{ fontFamily: 'var(--display)', fontWeight: 700, fontSize: 15.5, margin: '6px 0 2px' }}>
+              {inline(h[1])}
+            </div>
+          );
+        const li = line.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
+        if (li)
+          return (
+            <div key={i} style={{ display: 'flex', gap: 8, paddingLeft: 4 }}>
+              <span style={{ opacity: 0.6 }}>•</span>
+              <span>{inline(li[1])}</span>
+            </div>
+          );
+        return <div key={i}>{inline(line)}</div>;
+      })}
+    </div>
   );
 }

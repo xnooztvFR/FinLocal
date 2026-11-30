@@ -3,7 +3,7 @@ import { callHost } from '../api';
 import { currencySymbol, evalSimpleAmount, sectionLabel, toEditable } from '../format';
 import { useApp } from '../store';
 import type { CategoryRecord, CategorySection, YearSnapshot } from '../types';
-import { Modal, Segmented } from './ui';
+import { Modal, Segmented, Switch } from './ui';
 import { catIcon, COLOR_CHOICES, EMOJI_CHOICES } from '../categories';
 
 const PALETTE = COLOR_CHOICES;
@@ -105,17 +105,32 @@ export function CategoryModal({ initial, onClose }: { initial: CategoryRecord; o
         </div>
 
         {cat.section !== 'income' && (
-          <label className="field">
-            Plafond mensuel ({currencySymbol(currency)})
-            <input
-              className={`input num ${budgetValue === null ? 'invalid' : ''}`}
-              inputMode="decimal"
-              value={budget}
-              placeholder="Aucun plafond"
-              onChange={(e) => setBudget(e.target.value)}
-            />
-            <span className="field-hint">Laissez vide pour ne pas suivre de plafond.</span>
-          </label>
+          <>
+            <label className="field">
+              Plafond mensuel ({currencySymbol(currency)})
+              <input
+                className={`input num ${budgetValue === null ? 'invalid' : ''}`}
+                inputMode="decimal"
+                value={budget}
+                placeholder="Aucun plafond"
+                onChange={(e) => setBudget(e.target.value)}
+              />
+              <span className="field-hint">Laissez vide pour ne pas suivre de plafond.</span>
+            </label>
+            <div className="row" style={{ padding: '10px 14px', borderRadius: 12, background: 'var(--panel-2)' }}>
+              <div className="grow">
+                <div style={{ fontSize: 14, fontWeight: 600 }}>Enveloppe reportable (Rollover)</div>
+                <div className="faint" style={{ fontSize: 12.5 }}>
+                  Reporte automatiquement le reste non dépensé (ou dépassement) au mois suivant.
+                </div>
+              </div>
+              <Switch
+                checked={Boolean(cat.rolloverEnabled)}
+                onChange={(v) => setCat({ ...cat, rolloverEnabled: v })}
+                label="Activer le report d'enveloppe"
+              />
+            </div>
+          </>
         )}
 
         <div className="field">

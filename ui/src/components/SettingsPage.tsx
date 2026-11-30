@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Archive, ArchiveRestore, Download, FolderOpen, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Archive, ArchiveRestore, Download, Fingerprint, FolderOpen, KeyRound, Lock, Pencil, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2, Upload } from 'lucide-react';
 import { callHost } from '../api';
 import { CURRENCIES, currencySymbol, formatMoney, sectionColorVar, sectionLabel } from '../format';
 import { useApp } from '../store';
-import type { AppSettings, CategoryRecord, ExcelImportResult, YearSnapshot } from '../types';
+import type { AppSettings, CategoryRecord, ExcelImportResult, VaultStatus, YearSnapshot } from '../types';
 import { CategoryModal, emptyCategory } from './CategoryModal';
-import { Segmented, Switch } from './ui';
+import { Modal, Segmented, Switch } from './ui';
 import { Select } from './Select';
 import { catIcon, sectionWash } from '../categories';
 
 const SECTIONS = [
   { id: 'general', label: 'Général' },
+  { id: 'security', label: 'Coffre-fort & Sécurité' },
   { id: 'categories', label: 'Catégories' },
   { id: 'data', label: 'Données et sauvegardes' },
   { id: 'ai', label: 'Assistant local' },
@@ -20,12 +21,13 @@ const SECTIONS = [
 
 export function SettingsPage() {
   const app = useApp();
-  const { settings, saveSettings, currency, snapshot, boot, year, run, toast, confirm, replaceAll, setSnapshot, ollama, refreshOllama, updateInfo, checkUpdates, startTour } = app;
+  const { settings, saveSettings, currency, snapshot, boot, year, run, toast, confirm, replaceAll, setSnapshot, ollama, refreshOllama, updateInfo, checkUpdates, startTour, openWhatsNew, vault, refreshVault, lockVault } = app;
   const [name, setName] = useState(settings.displayName);
   const [catModal, setCatModal] = useState<CategoryRecord | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [ollamaUrl, setOllamaUrl] = useState(settings.ollamaUrl);
   const [checking, setChecking] = useState(false);
+  const [vaultModal, setVaultModal] = useState<'enable' | 'change' | 'disable' | 'hello' | null>(null);
 
   const scrollTo = (id: string) => document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
@@ -213,6 +215,85 @@ export function SettingsPage() {
             </div>
           </section>
 
+          {/* Coffre-fort & Sécurité (#17 / SEC-01) */}
+          <section className="card" id="set-security">
+            <div className="row" style={{ marginBottom: 8, gap: 10 }}>
+              <ShieldCheck size={20} style={{ color: vault.isEncrypted ? 'var(--pos)' : 'var(--accent)' }} />
+              <h2 className="section-title grow">Coffre-fort & Sécurité</h2>
+              <span className={`pill ${vault.isEncrypted ? 'pill-pos' : 'pill-neutral'}`}>
+                {vault.isEncrypted ? 'AES-256 SQLCipher actif' : 'Base non chiffrée'}
+              </span>
+            </div>
+
+            <div className="set-row">
+              <div className="lbl">
+                <strong>Chiffrement SQLite au repos (AES-256)</strong>
+                <span>
+                  {vault.isEncrypted
+                    ? 'Votre fichier finlocal.db et ses sauvegardes sont chiffrés avec SQLCipher.'
+                    : 'Protégez votre base locale par un code PIN ou mot de passe. Indéchiffrable hors de FinLocal.'}
+                </span>
+              </div>
+              {vault.isEncrypted ? (
+                <div className="row" style={{ gap: 8 }}>
+                  <button className="btn" onClick={() => setVaultModal('change')}><KeyRound size={15} /> Changer le code</button>
+                  <button className="btn btn-danger" onClick={() => setVaultModal('disable')}>Désactiver</button>
+                </div>
+              ) : (
+                <button className="btn btn-primary" onClick={() => setVaultModal('enable')}>
+                  <Lock size={15} /> Activer le chiffrement
+                </button>
+              )}
+            </div>
+
+            {vault.isEncrypted && (
+              <>
+                <div className="set-row">
+                  <div className="lbl">
+                    <strong>Déverrouillage Windows Hello</strong>
+                    <span>Utilisez votre empreinte, visage ou PIN Windows (clé protégée par DPAPI utilisateur).</span>
+                  </div>
+                  <div className="row" style={{ gap: 10 }}>
+                    <span className={`pill ${vault.windowsHelloEnabled ? 'pill-pos' : 'pill-neutral'}`}>
+                      {vault.windowsHelloEnabled ? 'Activé' : 'Désactivé'}
+                    </span>
+                    <button className="btn" onClick={() => setVaultModal('hello')}>
+                      <Fingerprint size={15} /> {vault.windowsHelloEnabled ? 'Désactiver' : 'Activer'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="set-row">
+                  <div className="lbl">
+                    <strong>Verrouillage automatique après inactivité</strong>
+                    <span>Reverrouille le coffre-fort automatiquement si vous quittez votre poste.</span>
+                  </div>
+                  <div style={{ width: 200 }}>
+                    <Select<number>
+                      ariaLabel="Délai de verrouillage automatique"
+                      value={settings.autoLockMinutes ?? 0}
+                      onChange={(v) => saveSettings({ autoLockMinutes: v })}
+                      options={[
+                        { value: 0, label: 'Jamais', icon: '🔓' },
+                        { value: 5, label: 'Après 5 minutes', icon: '🔒' },
+                        { value: 15, label: 'Après 15 minutes', icon: '🔒' },
+                        { value: 30, label: 'Après 30 minutes', icon: '🔒' },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <div className="set-row">
+                  <div className="lbl">
+                    <strong>Verrouiller maintenant</strong>
+                    <span>Ferme immédiatement la session et affiche l’écran de verrouillage.</span>
+                  </div>
+                  <button className="btn" onClick={lockVault}><Lock size={15} /> Verrouiller</button>
+                </div>
+              </>
+            )}
+          </section>
+
           {/* Catégories */}
           <section className="card" id="set-categories">
             <div className="row" style={{ marginBottom: 8 }}>
@@ -380,12 +461,17 @@ export function SettingsPage() {
                 <span>
                   {updateInfo?.updateAvailable
                     ? `La version ${updateInfo.newVersion} est disponible.`
-                    : 'FinLocal vérifie les mises à jour au démarrage et les installe dès qu’elles sont disponibles.'}
+                    : 'FinLocal vérifie les mises à jour au démarrage (installables immédiatement ou plus tard).'}
                 </span>
               </div>
-              <button className="btn" onClick={checkNow} disabled={checking}>
-                <RefreshCw size={16} /> {checking ? 'Vérification…' : 'Vérifier maintenant'}
-              </button>
+              <div className="row" style={{ gap: 8 }}>
+                <button className="btn" onClick={openWhatsNew}>
+                  <Sparkles size={15} /> Nouveautés
+                </button>
+                <button className="btn" onClick={checkNow} disabled={checking}>
+                  <RefreshCw size={16} /> {checking ? 'Vérification…' : 'Vérifier maintenant'}
+                </button>
+              </div>
             </div>
           </section>
 
@@ -393,15 +479,17 @@ export function SettingsPage() {
           <section className="card" id="set-shortcuts">
             <h2 className="section-title" style={{ marginBottom: 8 }}>Raccourcis clavier</h2>
             {[
-              ['Ctrl K', 'Ajouter une opération'],
+              ['Ctrl K', 'Ajout rapide ou palette de commandes (préfixe >)'],
               ['Maj Entrée', 'Ajouter et enchaîner une autre saisie'],
-              ['Alt 1 à 7', 'Aller à une page'],
+              ['Ctrl H', 'Activer / désactiver le mode Discrétion (floute les montants)'],
+              ['Alt 1 à 8', 'Aller directement à une page'],
               ['Page préc. / Page suiv.', 'Mois précédent / suivant'],
               ['/', 'Rechercher dans les opérations'],
+              ['Ctrl / Maj + Clic', 'Sélection multiple & actions par lot (Opérations)'],
               ['↑ ↓, Suppr', 'Parcourir et supprimer des opérations'],
               ['Ctrl S', 'Enregistrer l’opération modifiée'],
-              ['Tab, Entrée', 'Passer à la cellule suivante dans l’année'],
-              ['Ctrl Maj L', 'Basculer le thème'],
+              ['Tab, Entrée, Ctrl C / V', 'Naviguer et copier-coller dans la grille 12 mois'],
+              ['Ctrl Maj L', 'Basculer le thème clair / sombre'],
             ].map(([k, v]) => (
               <div className="set-row" key={k} style={{ minHeight: 48 }}>
                 <span className="lbl" style={{ fontSize: 15 }}>{v}</span>
@@ -413,6 +501,121 @@ export function SettingsPage() {
       </div>
 
       {catModal && <CategoryModal initial={catModal} onClose={() => setCatModal(null)} />}
+      {vaultModal && (
+        <VaultActionModal
+          mode={vaultModal}
+          windowsHelloEnabled={vault.windowsHelloEnabled}
+          onClose={() => setVaultModal(null)}
+          onDone={async () => {
+            await refreshVault();
+            setVaultModal(null);
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function VaultActionModal({
+  mode,
+  windowsHelloEnabled,
+  onClose,
+  onDone,
+}: {
+  mode: 'enable' | 'change' | 'disable' | 'hello';
+  windowsHelloEnabled: boolean;
+  onClose: () => void;
+  onDone: () => Promise<void>;
+}) {
+  const { run, toast } = useApp();
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [hello, setHello] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const title =
+    mode === 'enable'
+      ? 'Activer le chiffrement AES-256'
+      : mode === 'change'
+        ? 'Changer le code du coffre-fort'
+        : mode === 'disable'
+          ? 'Désactiver le chiffrement'
+          : windowsHelloEnabled
+            ? 'Désactiver Windows Hello'
+            : 'Activer Windows Hello';
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    if (mode === 'enable' || mode === 'change') {
+      if (newPwd.length < 4) return toast('Le code doit contenir au moins 4 caractères.', { kind: 'error' });
+      if (newPwd !== confirmPwd) return toast('Les deux codes ne correspondent pas.', { kind: 'error' });
+    }
+    setBusy(true);
+    try {
+      if (mode === 'enable') {
+        const res = await run(() => callHost<VaultStatus>('vault.enable', { password: newPwd, windowsHello: hello }), 'Chiffrement');
+        if (!res) return;
+        toast('Coffre-fort chiffré AES-256 activé ! Conservez bien votre code.');
+      } else if (mode === 'change') {
+        const res = await run(() => callHost<VaultStatus>('vault.changePassword', { currentPassword: currentPwd, newPassword: newPwd }), 'Changement de code');
+        if (!res) return;
+        toast('Code du coffre-fort mis à jour.');
+      } else if (mode === 'disable') {
+        const res = await run(() => callHost<VaultStatus>('vault.disable', { currentPassword: currentPwd }), 'Déchiffrement');
+        if (!res) return;
+        toast('Chiffrement désactivé — la base est de nouveau en clair.');
+      } else {
+        const res = await run(() => callHost<VaultStatus>('vault.setHello', { currentPassword: currentPwd, enabled: !windowsHelloEnabled }), 'Windows Hello');
+        if (!res) return;
+        toast(!windowsHelloEnabled ? 'Windows Hello activé.' : 'Windows Hello désactivé.');
+      }
+      await onDone();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={title} onClose={onClose}>
+      <form className="stack" style={{ gap: 14 }} onSubmit={submit}>
+        {mode !== 'enable' && !(mode === 'hello' && windowsHelloEnabled) && (
+          <label className="field">
+            Code actuel du coffre-fort
+            <input className="input" type="password" autoFocus value={currentPwd} onChange={(e) => setCurrentPwd(e.target.value)} />
+          </label>
+        )}
+        {(mode === 'enable' || mode === 'change') && (
+          <>
+            <label className="field">
+              Nouveau code PIN ou mot de passe (min. 4 caractères)
+              <input className="input" type="password" autoFocus={mode === 'enable'} value={newPwd} onChange={(e) => setNewPwd(e.target.value)} />
+            </label>
+            <label className="field">
+              Confirmer le code
+              <input className="input" type="password" value={confirmPwd} onChange={(e) => setConfirmPwd(e.target.value)} />
+            </label>
+          </>
+        )}
+        {mode === 'enable' && (
+          <label className="row" style={{ gap: 10, cursor: 'pointer', fontSize: 14 }}>
+            <input type="checkbox" checked={hello} onChange={(e) => setHello(e.target.checked)} style={{ accentColor: 'var(--accent)' }} />
+            <span>Autoriser le déverrouillage via Windows Hello</span>
+          </label>
+        )}
+        {mode === 'enable' && (
+          <p className="muted" style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+            Attention : si vous oubliez votre code (et n’avez pas Windows Hello), votre base chiffrée ne pourra pas être récupérée.
+          </p>
+        )}
+        <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+          <button type="button" className="btn" onClick={onClose}>Annuler</button>
+          <button type="submit" className={`btn ${mode === 'disable' ? 'btn-danger' : 'btn-primary'}`} disabled={busy}>
+            {busy ? 'Traitement…' : 'Confirmer'}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

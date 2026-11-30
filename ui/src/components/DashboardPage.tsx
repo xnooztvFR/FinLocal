@@ -1,12 +1,54 @@
-import { memo, useEffect, useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { memo, type ReactNode, useEffect, useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, Eye, EyeOff, Search, SlidersHorizontal, TrendingDown } from 'lucide-react';
 import { callHost } from '../api';
 import { catIcon, sectionWash } from '../categories';
 import { formatMoney, formatShortDate, MONTHS_LONG, relativeDayLabel, safeHexColor, splitMoney } from '../format';
 import { useApp } from '../store';
-import type { DashboardDailyData, TransactionRecord } from '../types';
+import type { CashflowForecastResult, DashboardDailyData, TransactionRecord } from '../types';
 import { MonthHeader } from './MonthHeader';
 import { useCountUp } from './motion';
+import { Modal, Segmented } from './ui';
+
+type DashBlockId = 'hero' | 'forecast' | 'envelopes' | 'bottom';
+interface DashLayoutItem {
+  id: DashBlockId;
+  visible: boolean;
+}
+const DEFAULT_LAYOUT: DashLayoutItem[] = [
+  { id: 'hero', visible: true },
+  { id: 'forecast', visible: true },
+  { id: 'envelopes', visible: true },
+  { id: 'bottom', visible: true },
+];
+const BLOCK_LABELS: Record<DashBlockId, string> = {
+  hero: 'Solde du mois & À faire',
+  forecast: 'Prévision de trésorerie (30 / 90 j)',
+  envelopes: 'Enveloppes budgétaires',
+  bottom: 'Dernières opérations, objectifs & à venir',
+};
+
+function parseLayout(raw: string | undefined): DashLayoutItem[] {
+  if (!raw) return DEFAULT_LAYOUT;
+  try {
+    const parsed = JSON.parse(raw) as DashLayoutItem[];
+    if (!Array.isArray(parsed)) return DEFAULT_LAYOUT;
+    const validIds = new Set<DashBlockId>(['hero', 'forecast', 'envelopes', 'bottom']);
+    const seen = new Set<DashBlockId>();
+    const out: DashLayoutItem[] = [];
+    for (const it of parsed) {
+      if (it && validIds.has(it.id) && !seen.has(it.id)) {
+        seen.add(it.id);
+        out.push({ id: it.id, visible: it.visible !== false });
+      }
+    }
+    for (const d of DEFAULT_LAYOUT) {
+      if (!seen.has(d.id)) out.push(d);
+    }
+    return out;
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+}
 
 export function installmentIndex(plan: { startYear: number; startMonth: number; totalMonths: number }, y: number, m: number): number | null {
   const k = y * 12 + m - (plan.startYear * 12 + plan.startMonth) + 1;
@@ -39,10 +81,27 @@ const AnimatedBalance = memo(function AnimatedBalance({ amount, currency, negati
 });
 
 export function DashboardPage() {
-  const { snapshot, month, year, currency, navigate, openQuickAdd, goals, recurring } = useApp();
+  const { snapshot, settings, saveSettings, month, year, currency, navigate, openQuickAdd, goals, recurring } = useApp();
   const [list, setList] = useState<TransactionRecord[]>([]);
   const [habit, setHabit] = useState<number[] | null>(null);
   const [hover, setHover] = useState<number | null>(null);
+  const [forecastDays, setForecastDays] = useState<'30' | '90'>('30');
+  const [forecastThreshold, setForecastThreshold] = useState<number>(200);
+  const [forecast, setForecast] = useState<CashflowForecastResult | null>(null);
+  const [forecastHover, setForecastHover] = useState<number | null>(null);
+  const [showCustomize, setShowCustomize] = useState(false);
+
+  const layout = useMemo(() => parseLayout(settings.dashboardLayout), [settings.dashboardLayout]);
+
+  useEffect(() => {
+    let alive = true;
+    callHost<CashflowForecastResult>('forecast.get', { days: Number(forecastDays), threshold: forecastThreshold })
+      .then((res) => alive && setForecast(res))
+      .catch(() => alive && setForecast(null));
+    return () => {
+      alive = false;
+    };
+  }, [snapshot, recurring, forecastDays, forecastThreshold]);
 
   useEffect(() => {
     let alive = true;
@@ -134,18 +193,30 @@ export function DashboardPage() {
   const biggest = days.reduce<DayData | null>((b, d) => (!b || d.total > b.total ? d : b), null);
 
   /* ───── À faire ───── */
+  const effectiveCap = (cat: { monthlyBudget: number; rolloverEnabled?: boolean }, cell: { rolloverCarry?: number }) =>
+    Math.max(1, cat.monthlyBudget + (cat.rolloverEnabled ? cell.rolloverCarry ?? 0 : 0));
+
   const overBudgets = snapshot.rows
-    .filter((r) => r.category.section !== 'income' && r.category.monthlyBudget > 0 && r.months[month - 1].total > r.category.monthlyBudget)
-    .sort((a, b) => b.months[month - 1].total / b.category.monthlyBudget - a.months[month - 1].total / a.category.monthlyBudget);
+    .filter((r) => {
+      if (r.category.section === 'income' || r.category.monthlyBudget <= 0) return false;
+      const c = r.months[month - 1];
+      return c.total > effectiveCap(r.category, c);
+    })
+    .sort((a, b) => {
+      const ca = a.months[month - 1];
+      const cb = b.months[month - 1];
+      return cb.total / effectiveCap(b.category, cb) - ca.total / effectiveCap(a.category, ca);
+    });
 
   const todos: { key: string; icon: string; title: string; sub: string; cta: string; hot?: boolean; run: () => void }[] = [];
   if (overBudgets.length) {
     const top = overBudgets[0];
+    const topCap = effectiveCap(top.category, top.months[month - 1]);
     todos.push({
       key: 'over',
       icon: catIcon(top.category),
       title: overBudgets.length > 1 ? `${overBudgets.length} plafonds dépassés` : `${top.category.name} : plafond dépassé`,
-      sub: `+${formatMoney(top.months[month - 1].total - top.category.monthlyBudget, currency)} sur ${formatMoney(top.category.monthlyBudget, currency, { decimals: 'auto' })}`,
+      sub: `+${formatMoney(top.months[month - 1].total - topCap, currency)} sur ${formatMoney(topCap, currency, { decimals: 'auto' })}`,
       cta: 'Voir',
       hot: true,
       run: () => navigate('operations', { categoryId: top.category.id }),
@@ -173,17 +244,19 @@ export function DashboardPage() {
     todos.push({ key: 'caps', icon: '✉️', title: 'Fixer des plafonds', sub: 'Pour suivre vos enveloppes du mois', cta: 'Fixer', run: () => navigate('rules') });
   const shownTodos = todos.slice(0, 3);
 
-  /* ───── Enveloppes ───── */
+  /* ───── Enveloppes (#06 Rollover inclus) ───── */
   const timeFrac = daysInMonth ? elapsed / daysInMonth : 0;
   const envelopes = snapshot.rows
     .filter((r) => r.category.section !== 'income' && r.category.monthlyBudget > 0 && !r.category.isArchived)
     .map((r) => {
-      const spent = r.months[month - 1].total;
-      const capv = r.category.monthlyBudget;
+      const cell = r.months[month - 1];
+      const spent = cell.total;
+      const carry = r.category.rolloverEnabled ? cell.rolloverCarry ?? 0 : 0;
+      const capv = Math.max(1, r.category.monthlyBudget + carry);
       const ratio = spent / capv;
       const pace: [string, string] =
         ratio > 1 ? ['Dépassé', 'pill-neg'] : ratio > timeFrac + 0.1 ? ['Serré', 'pill-warn'] : ratio < timeFrac - 0.15 ? ['Large', 'pill-pos'] : ['OK', 'pill-pos'];
-      return { cat: r.category, spent, cap: capv, ratio, pace };
+      return { cat: r.category, spent, cap: capv, carry, ratio, pace };
     })
     .sort((a, b) => b.ratio - a.ratio);
 
@@ -203,20 +276,8 @@ export function DashboardPage() {
   const upcomingSigned = upcoming.reduce((s, r) => s + (catById.get(r.categoryId)?.section === 'income' ? r.amount : -r.amount), 0);
   const signed = (t: TransactionRecord) => (sectionOf(t) === 'income' ? t.amount : -t.amount);
 
-  return (
-    <div className="page">
-      <header className="page-head">
-        <div className="grow">
-          <MonthHeader />
-        </div>
-        <button className="search search-btn" data-tour="quick-add" style={{ width: 380, maxWidth: '100%' }} onClick={() => openQuickAdd()}>
-          <Search size={17} />
-          <span className="grow">Ajouter, ex. « resto 24 hier »</span>
-          <kbd className="kbd">Ctrl K</kbd>
-        </button>
-      </header>
-
-      <div className="dash-top">
+  const heroBlock = (
+    <div className="dash-top">
         {/* Le mois */}
         <section className="card" data-tour="dash-hero" style={{ padding: '24px 28px 18px' }}>
           <div className="row" style={{ alignItems: 'flex-end', gap: 40, flexWrap: 'wrap' }}>
@@ -399,8 +460,62 @@ export function DashboardPage() {
           </div>
         </section>
       </div>
+  );
 
-      {/* Enveloppes */}
+  const forecastBlock = (
+    <section className="card">
+      <div className="row" style={{ gap: 12, marginBottom: 12, flexWrap: 'wrap' }}>
+        <div className="grow">
+          <div className="row" style={{ gap: 8 }}>
+            <h2 className="card-title">Prévision de trésorerie</h2>
+            {forecast?.belowThreshold && (
+              <span className="pill pill-neg">
+                <TrendingDown size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                Alerte sous {formatMoney(forecast.threshold, currency, { decimals: 'none' })} le {forecast.minBalanceDate ? formatShortDate(forecast.minBalanceDate) : ''}
+              </span>
+            )}
+          </div>
+          <p className="faint num" style={{ fontSize: 12, marginTop: 2 }}>
+            Combine solde actuel, récurrences, paiements en plusieurs fois et rythme variable moyen ({forecast ? formatMoney(forecast.dailyVariableAverage, currency) : '—'}/j).
+          </p>
+        </div>
+        <div className="row" style={{ gap: 8 }}>
+          <label className="faint" style={{ fontSize: 12 }}>Seuil</label>
+          <input
+            className="input num"
+            style={{ width: 88, height: 34, fontSize: 13 }}
+            type="number"
+            step="50"
+            value={forecastThreshold}
+            onChange={(e) => setForecastThreshold(Number(e.target.value) || 0)}
+            aria-label="Seuil d'alerte trésorerie"
+          />
+          <Segmented<'30' | '90'>
+            label="Horizon de prévision"
+            value={forecastDays}
+            onChange={setForecastDays}
+            options={[
+              { value: '30', label: '30 j' },
+              { value: '90', label: '90 j' },
+            ]}
+          />
+        </div>
+      </div>
+
+      {forecast && forecast.days.length > 0 ? (
+        <ForecastChart
+          forecast={forecast}
+          currency={currency}
+          hover={forecastHover}
+          onHover={setForecastHover}
+        />
+      ) : (
+        <p className="faint" style={{ fontSize: 13 }}>Ajoutez vos comptes ou récurrences pour projeter votre solde sur 30 à 90 jours.</p>
+      )}
+    </section>
+  );
+
+  const envelopesBlock = (
       <section data-tour="dash-envelopes">
         <div className="row" style={{ alignItems: 'baseline', gap: 14, marginBottom: 12, flexWrap: 'wrap' }}>
           <h2 className="section-title">Enveloppes</h2>
@@ -440,6 +555,11 @@ export function DashboardPage() {
                     {over
                       ? `${formatMoney(e.spent, currency, { decimals: 'none' })} sur ${formatMoney(e.cap, currency, { decimals: 'none' })}`
                       : `restent sur ${formatMoney(e.cap, currency, { decimals: 'none' })}`}
+                    {e.cat.rolloverEnabled && Math.abs(e.carry) >= 1 && (
+                      <span style={{ marginLeft: 6, color: e.carry >= 0 ? 'var(--pos)' : 'var(--neg)', fontWeight: 600 }}>
+                        ({e.carry >= 0 ? '+' : '−'}{formatMoney(Math.abs(e.carry), currency, { decimals: 'none' })} reportés)
+                      </span>
+                    )}
                   </span>
                   <span className="pace">
                     <i style={{ width: `${Math.min(100, e.ratio * 100)}%`, background: color }} />
@@ -451,7 +571,9 @@ export function DashboardPage() {
           </div>
         )}
       </section>
+  );
 
+  const bottomBlock = (
       <div className="dash-bottom">
         <section className="card">
           <div className="card-head">
@@ -546,6 +668,169 @@ export function DashboardPage() {
           )}
         </section>
       </div>
+  );
+
+  const blocks: Record<DashBlockId, ReactNode> = {
+    hero: heroBlock,
+    forecast: forecastBlock,
+    envelopes: envelopesBlock,
+    bottom: bottomBlock,
+  };
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <div className="grow">
+          <MonthHeader />
+        </div>
+        <button className="search search-btn" data-tour="quick-add" style={{ width: 380, maxWidth: '100%' }} onClick={() => openQuickAdd()}>
+          <Search size={17} />
+          <span className="grow">Ajouter ou commande (&gt;)…</span>
+          <kbd className="kbd">Ctrl K</kbd>
+        </button>
+        <button className="icon-btn boxed" onClick={() => setShowCustomize(true)} title="Personnaliser la synthèse" aria-label="Personnaliser la synthèse">
+          <SlidersHorizontal size={17} />
+        </button>
+      </header>
+
+      {layout
+        .filter((b) => b.visible)
+        .map((b) => (
+          <div key={b.id}>{blocks[b.id]}</div>
+        ))}
+
+      {showCustomize && (
+        <CustomizeDashboardModal
+          layout={layout}
+          onClose={() => setShowCustomize(false)}
+          onSave={async (next) => {
+            await saveSettings({ dashboardLayout: JSON.stringify(next) });
+            setShowCustomize(false);
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function ForecastChart({
+  forecast,
+  currency,
+  hover,
+  onHover,
+}: {
+  forecast: CashflowForecastResult;
+  currency: string;
+  hover: number | null;
+  onHover: (idx: number | null) => void;
+}) {
+  const days = forecast.days;
+  const vals = days.map((d) => d.projectedBalance);
+  const min = Math.min(...vals, forecast.threshold, forecast.startingBalance) - 20;
+  const max = Math.max(...vals, forecast.threshold, forecast.startingBalance) + 20;
+  const span = Math.max(1, max - min);
+  const W = 960;
+  const H = 160;
+  const xOf = (i: number) => 12 + (i / Math.max(1, days.length - 1)) * (W - 24);
+  const yOf = (v: number) => H - 16 - ((v - min) / span) * (H - 32);
+  const line = days.map((d, i) => `${i ? 'L' : 'M'}${xOf(i).toFixed(1)} ${yOf(d.projectedBalance).toFixed(1)}`).join(' ');
+  const threshY = yOf(forecast.threshold);
+  const endDay = days[days.length - 1];
+  const active = hover !== null ? days[hover] : null;
+
+  return (
+    <div className="forecast-chart" onMouseLeave={() => onHover(null)}>
+      <div className="row num" style={{ gap: 24, marginBottom: 8, fontSize: 13, flexWrap: 'wrap' }}>
+        <span>Aujourd’hui : <strong>{formatMoney(forecast.startingBalance, currency, { decimals: 'none' })}</strong></span>
+        <span>Point bas : <strong style={{ color: forecast.belowThreshold ? 'var(--neg)' : undefined }}>{formatMoney(forecast.minBalance, currency, { decimals: 'none' })}</strong></span>
+        <span>Fin de période : <strong>{formatMoney(endDay.projectedBalance, currency, { decimals: 'none' })}</strong></span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 150, display: 'block' }} aria-label="Courbe de prévision de trésorerie">
+        <line x1={12} y1={threshY} x2={W - 12} y2={threshY} stroke="var(--neg)" strokeDasharray="5 5" strokeWidth="1.5" opacity="0.6" />
+        <path d={`${line} L${xOf(days.length - 1)} ${H - 12} L${xOf(0)} ${H - 12} Z`} fill={forecast.belowThreshold ? 'color-mix(in srgb, var(--neg) 12%, transparent)' : 'var(--accent-soft)'} />
+        <path d={line} fill="none" stroke={forecast.belowThreshold ? 'var(--neg)' : 'var(--accent)'} strokeWidth="2.5" strokeLinejoin="round" />
+        {days.map((d, i) => (
+          <g key={d.date} onMouseEnter={() => onHover(i)}>
+            <rect x={xOf(i) - W / (days.length * 2)} y={0} width={W / days.length} height={H} fill="transparent" />
+            {(hover === i || d.events.length > 0) && (
+              <circle
+                cx={xOf(i)}
+                cy={yOf(d.projectedBalance)}
+                r={hover === i ? 5 : 3}
+                fill={d.projectedBalance < forecast.threshold ? 'var(--neg)' : 'var(--accent)'}
+              />
+            )}
+          </g>
+        ))}
+      </svg>
+      {active && (
+        <div className="well row num" style={{ marginTop: 8, gap: 14, fontSize: 13, flexWrap: 'wrap' }}>
+          <strong>{formatShortDate(active.date)}</strong>
+          <span>Solde projeté : <strong>{formatMoney(active.projectedBalance, currency)}</strong></span>
+          <span className="muted">Variation : {formatMoney(active.delta, currency, { sign: 'always' })}</span>
+          {active.events.length > 0 && <span className="pill pill-accent">{active.events.slice(0, 3).join(' · ')}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CustomizeDashboardModal({
+  layout,
+  onClose,
+  onSave,
+}: {
+  layout: DashLayoutItem[];
+  onClose: () => void;
+  onSave: (next: DashLayoutItem[]) => Promise<void>;
+}) {
+  const [items, setItems] = useState<DashLayoutItem[]>(layout);
+
+  function move(idx: number, dir: -1 | 1) {
+    const nextIdx = idx + dir;
+    if (nextIdx < 0 || nextIdx >= items.length) return;
+    const copy = [...items];
+    const [picked] = copy.splice(idx, 1);
+    copy.splice(nextIdx, 0, picked);
+    setItems(copy);
+  }
+
+  function toggle(idx: number) {
+    setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, visible: !it.visible } : it)));
+  }
+
+  return (
+    <Modal
+      title="Personnaliser la Synthèse"
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={() => setItems(DEFAULT_LAYOUT)}>Réinitialiser</button>
+          <div className="grow" />
+          <button className="btn" onClick={onClose}>Annuler</button>
+          <button className="btn btn-primary" onClick={() => onSave(items)}>Enregistrer</button>
+        </>
+      }
+    >
+      <p className="muted" style={{ fontSize: 13, marginBottom: 14 }}>
+        Choisissez l’ordre et la visibilité des cartes sur votre écran de Synthèse.
+      </p>
+      <div className="stack" style={{ gap: 8 }}>
+        {items.map((it, idx) => (
+          <div key={it.id} className="well row" style={{ gap: 10, opacity: it.visible ? 1 : 0.55 }}>
+            <button type="button" className="icon-btn" onClick={() => toggle(idx)} title={it.visible ? 'Masquer' : 'Afficher'} aria-label={it.visible ? 'Masquer' : 'Afficher'}>
+              {it.visible ? <Eye size={16} /> : <EyeOff size={16} />}
+            </button>
+            <span className="grow" style={{ fontWeight: 600, fontSize: 14 }}>{BLOCK_LABELS[it.id]}</span>
+            <button type="button" className="icon-btn" disabled={idx === 0} onClick={() => move(idx, -1)} aria-label="Monter">
+              <ArrowUp size={15} />
+            </button>
+            <button type="button" className="icon-btn" disabled={idx === items.length - 1} onClick={() => move(idx, 1)} aria-label="Descendre">
+              <ArrowDown size={15} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </Modal>
   );
 }

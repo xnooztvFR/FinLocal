@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Windows;
+using System.Windows.Interop;
 using FinLocal.Core;
 using Microsoft.Win32;
 
@@ -17,67 +19,133 @@ public sealed class BridgeController
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
     };
 
-    private readonly FinLocalDatabase _db;
+    private readonly VaultService _vault;
     private readonly OllamaService _ollama = new();
     private readonly UpdateService _updates = new();
     private readonly Window _owner;
     private readonly Action<string> _onThemeChanged;
     private readonly Action<string, object?> _emitEvent;
+    private readonly Func<string, Task<bool>> _exportPdf;
     private CancellationTokenSource? _quickParseCts;
     private readonly object _quickParseLock = new();
+    private string? _lastImportedRawText;
+    private string? _lastImportedFileName;
+
+    private FinLocalDatabase Db => _vault.RequireUnlockedDb();
 
     public BridgeController(
-        FinLocalDatabase db,
+        VaultService vault,
         Window owner,
         Action<string> onThemeChanged,
-        Action<string, object?> emitEvent)
+        Action<string, object?> emitEvent,
+        Func<string, Task<bool>> exportPdf)
     {
-        _db = db;
+        _vault = vault;
         _owner = owner;
         _onThemeChanged = onThemeChanged;
         _emitEvent = emitEvent;
+        _exportPdf = exportPdf;
     }
 
     public async Task<object?> DispatchAsync(string method, JsonElement p)
     {
         return method switch
         {
+            // Coffre-fort & Bootstrap (autorisés même verrouillé)
             "app.bootstrap" => await Task.Run(Bootstrap),
+            "vault.status" => await Task.Run(_vault.GetStatus),
+            "vault.unlock" => await Task.Run(() => UnlockVault(p)),
+            "vault.unlockHello" => await UnlockVaultHelloAsync(),
+            "vault.lock" => await Task.Run(() => { _vault.Lock(); return _vault.GetStatus(); }),
+            "vault.enable" => await Task.Run(() => EnableVault(p)),
+            "vault.changePassword" => await Task.Run(() => ChangeVaultPassword(p)),
+            "vault.disable" => await Task.Run(() => DisableVault(p)),
+            "vault.setHello" => await Task.Run(() => SetVaultHello(p)),
+
+            // Réglages & Budget
             "settings.save" => await Task.Run(() => SaveSettings(p)),
-            "budget.getYear" => await Task.Run(() => _db.GetYearSnapshot(GetInt(p, "year", DateTime.Today.Year))),
+            "budget.getYear" => await Task.Run(() => Db.GetYearSnapshot(GetInt(p, "year", DateTime.Today.Year))),
             "budget.setCell" => await Task.Run(() => SetCell(p)),
             "budget.copyPrevMonth" => await Task.Run(() => CopyPrevMonth(p)),
             "budget.copyMonth" => await Task.Run(() => CopyMonth(p)),
             "dashboard.getDailyData" => await Task.Run(() => GetDashboardDailyData(p)),
+
+            // Catégories
             "categories.upsert" => await Task.Run(() => UpsertCategory(p)),
             "categories.delete" => await Task.Run(() => DeleteCategory(p)),
-            "categories.all" => await Task.Run(_db.GetAllCategories),
-            "goals.list" => await Task.Run(_db.GetGoals),
+            "categories.all" => await Task.Run(Db.GetAllCategories),
+            "categories.reorder" => await Task.Run(() => ReorderCategories(p)),
+
+            // Multi-comptes & Patrimoine (#01)
+            "accounts.list" => await Task.Run(() => Db.GetAccounts(p.TryGetProperty("includeArchived", out var ia) && ia.ValueKind == JsonValueKind.True)),
+            "accounts.upsert" => await Task.Run(() => UpsertAccount(p)),
+            "accounts.delete" => await Task.Run(() => DeleteAccount(p)),
+            "accounts.transfer" => await Task.Run(() => InternalTransfer(p)),
+            "accounts.netWorth" => await Task.Run(() => Db.GetNetWorthHistory(GetInt(p, "year", DateTime.Today.Year))),
+
+            // Smart Rules (#02), Radar abonnements (#03), Forecast (#05)
+            "smartRules.list" => await Task.Run(Db.GetCategorizationRules),
+            "smartRules.upsert" => await Task.Run(() => UpsertSmartRule(p)),
+            "smartRules.delete" => await Task.Run(() => DeleteSmartRule(p)),
+            "subscriptions.radar" => await Task.Run(() => SubscriptionRadarService.DetectSubscriptions(Db)),
+            "forecast.get" => await Task.Run(() => GetForecast(p)),
+
+            // Objectifs & Récurrences
+            "goals.list" => await Task.Run(Db.GetGoals),
             "goals.upsert" => await Task.Run(() => UpsertGoal(p)),
             "goals.adjust" => await Task.Run(() => AdjustGoal(p)),
             "goals.delete" => await Task.Run(() => DeleteGoal(p)),
             "recurring.list" => await Task.Run(ListRecurring),
             "recurring.upsert" => await Task.Run(() => UpsertRecurring(p)),
             "recurring.delete" => await Task.Run(() => DeleteRecurring(p)),
+
+            // Opérations, Batch (#11), Splits (#04), Tags (#07), Pièces jointes (#08)
             "transactions.list" => await Task.Run(() => ListTransactions(p)),
             "transactions.add" => await Task.Run(() => AddTransaction(p)),
             "transactions.update" => await Task.Run(() => UpdateTransaction(p)),
             "transactions.delete" => await Task.Run(() => DeleteTransaction(p)),
+            "transactions.batchUpdate" => await Task.Run(() => BatchUpdateTransactions(p)),
+            "transactions.batchDelete" => await Task.Run(() => BatchDeleteTransactions(p)),
+            "transactions.setSplits" => await Task.Run(() => SetTransactionSplits(p)),
+            "tags.summary" => await Task.Run(() => Db.GetTagsSummary(p.TryGetProperty("year", out var ty) && ty.TryGetInt32(out var yv) ? yv : null)),
+            "attachments.list" => await Task.Run(() => Db.GetAttachments(p.GetProperty("transactionId").GetInt64())),
+            "attachments.pickAndAdd" => await PickAndAddAttachmentAsync(p),
+            "attachments.open" => await Task.Run(() => OpenAttachment(p)),
+            "attachments.delete" => await Task.Run(() => DeleteAttachment(p)),
+            "attachments.ocrReceipt" => await OcrReceiptAsync(p),
+
+            // Règles & Échéances
             "rules.upsert" => await Task.Run(() => UpsertRule(p)),
             "rules.delete" => await Task.Run(() => DeleteRule(p)),
             "installments.create" => await Task.Run(() => CreateInstallment(p)),
             "installments.delete" => await Task.Run(() => DeleteInstallment(p)),
+
+            // Onboarding & Données
             "onboarding.startFresh" => await Task.Run(() => StartFresh(p)),
             "onboarding.loadDemo" => await Task.Run(() => LoadDemo(p)),
             "data.resetAll" => await Task.Run(() => ResetAllData(p)),
             "excel.pickAndImport" => await PickAndImportExcelAsync(p),
             "excel.export" => await ExportExcelAsync(p),
-            "csv.pickAndPreview" => await PickAndPreviewCsvAsync(),
+
+            // Import universel CSV / OFX / QFX / QIF (#15)
+            "csv.pickAndPreview" => await PickAndPreviewBankFileAsync(),
+            "csv.previewDrop" => await Task.Run(() => PreviewDroppedBankFile(p)),
+            "csv.reparseWithMapping" => await Task.Run(() => ReparseCsvWithMapping(p)),
             "csv.commit" => await Task.Run(() => CommitCsv(p)),
+
+            // Analyse avancée & PDF (#12)
+            "analysis.multiYear" => await Task.Run(Db.GetMultiYearSummaries),
+            "analysis.heatmap" => await Task.Run(() => Db.GetDailyHeatmap(GetInt(p, "year", DateTime.Today.Year))),
+            "analysis.exportPdf" => await ExportPdfAsync(p),
+
+            // IA Locale Ollama v2 (#18)
             "ai.status" => await GetOllamaStatusAsync(p),
             "ai.parseQuick" => await ParseQuickEntryAsync(p),
             "ai.chat" => await ChatAsync(p),
+            "ai.chatStream" => await ChatStreamAsync(p),
             "ai.openOllamaDownload" => OpenUrl("https://ollama.com/download/windows"),
+
+            // Mises à jour & Sauvegardes
             "updates.check" => await _updates.CheckForUpdatesAsync(),
             "updates.apply" => await _updates.DownloadAndApplyAsync(pct => _emitEvent("update.progress", new { percent = pct })),
             "backup.exportDb" => await ExportDbBackupAsync(),
@@ -87,31 +155,42 @@ public sealed class BridgeController
         };
     }
 
-    private object GetDashboardDailyData(JsonElement p)
-    {
-        var year = GetInt(p, "year", DateTime.Today.Year);
-        var month = Math.Clamp(GetInt(p, "month", DateTime.Today.Month), 1, 12);
-        return _db.GetDashboardDailyData(year, month);
-    }
+    // ---- Coffre-fort & Bootstrap ----
 
     private object Bootstrap()
     {
-        var settings = _db.GetSettings();
+        var vaultStatus = _vault.GetStatus();
+        if (_vault.IsLocked)
+        {
+            return new
+            {
+                locked = true,
+                vault = vaultStatus,
+                version = _updates.GetCurrentVersion(),
+                repoUrl = UpdateService.RepoUrl,
+                dbPath = _vault.DbPath
+            };
+        }
+
+        var db = Db;
+        var settings = db.GetSettings();
         _onThemeChanged(settings.Theme);
 
         var recurringGenerated = 0;
-        try { recurringGenerated = _db.GenerateDueRecurring(DateOnly.FromDateTime(DateTime.Today)); }
+        try { recurringGenerated = db.GenerateDueRecurring(DateOnly.FromDateTime(DateTime.Today)); }
         catch { /* une récurrence invalide ne doit jamais empêcher le démarrage */ }
 
         var desktopBudget = FindDesktopBudgetExcel();
-        var hasCats = _db.HasAnyCategories();
-        var snap = _db.GetYearSnapshot(settings.ActiveYear);
+        var hasCats = db.HasAnyCategories();
+        var snap = db.GetYearSnapshot(settings.ActiveYear);
 
         return new
         {
+            locked = false,
+            vault = vaultStatus,
             version = _updates.GetCurrentVersion(),
             repoUrl = UpdateService.RepoUrl,
-            dbPath = _db.DbPath,
+            dbPath = db.DbPath,
             desktopBudgetPath = desktopBudget,
             hasCategories = hasCats,
             settings,
@@ -120,10 +199,67 @@ public sealed class BridgeController
         };
     }
 
+    private object UnlockVault(JsonElement p)
+    {
+        var pwd = p.TryGetProperty("password", out var el) ? el.GetString() ?? "" : "";
+        if (!_vault.UnlockWithPassword(pwd))
+            throw new InvalidOperationException("Code ou mot de passe incorrect.");
+        return Bootstrap();
+    }
+
+    private async Task<object> UnlockVaultHelloAsync()
+    {
+        var hwnd = await _owner.Dispatcher.InvokeAsync(() => new WindowInteropHelper(_owner).Handle);
+        var ok = await Task.Run(() => _vault.UnlockWithWindowsHello(hwnd));
+        if (!ok)
+            throw new InvalidOperationException("Authentification Windows Hello annulée ou refusée.");
+        return await Task.Run(Bootstrap);
+    }
+
+    private object EnableVault(JsonElement p)
+    {
+        var pwd = p.GetProperty("password").GetString() ?? "";
+        var hello = p.TryGetProperty("windowsHello", out var h) && h.ValueKind == JsonValueKind.True;
+        _vault.EnableEncryption(pwd, hello);
+        return _vault.GetStatus();
+    }
+
+    private object ChangeVaultPassword(JsonElement p)
+    {
+        var cur = p.GetProperty("currentPassword").GetString() ?? "";
+        var next = p.GetProperty("newPassword").GetString() ?? "";
+        _vault.ChangePassword(cur, next);
+        return _vault.GetStatus();
+    }
+
+    private object DisableVault(JsonElement p)
+    {
+        var cur = p.GetProperty("currentPassword").GetString() ?? "";
+        _vault.DisableEncryption(cur);
+        return _vault.GetStatus();
+    }
+
+    private object SetVaultHello(JsonElement p)
+    {
+        var cur = p.TryGetProperty("currentPassword", out var c) ? c.GetString() ?? "" : "";
+        var enabled = p.TryGetProperty("enabled", out var e) && e.ValueKind == JsonValueKind.True;
+        _vault.SetWindowsHello(cur, enabled);
+        return _vault.GetStatus();
+    }
+
+    // ---- Réglages, Budget & Catégories ----
+
+    private object GetDashboardDailyData(JsonElement p)
+    {
+        var year = GetInt(p, "year", DateTime.Today.Year);
+        var month = Math.Clamp(GetInt(p, "month", DateTime.Today.Month), 1, 12);
+        return Db.GetDashboardDailyData(year, month);
+    }
+
     private object SaveSettings(JsonElement p)
     {
-        var s = p.Deserialize<AppSettings>(JsonOpts) ?? _db.GetSettings();
-        _db.SaveSettings(s);
+        var s = p.Deserialize<AppSettings>(JsonOpts) ?? Db.GetSettings();
+        Db.SaveSettings(s);
         _onThemeChanged(s.Theme);
         return s;
     }
@@ -135,8 +271,8 @@ public sealed class BridgeController
         var month = p.GetProperty("month").GetInt32();
         var amount = p.GetProperty("amount").GetDecimal();
         var note = p.TryGetProperty("note", out var n) ? n.GetString() : null;
-        _db.SetMonthlyCellTotal(categoryId, year, month, amount, "Manual", note);
-        return _db.GetYearSnapshot(year);
+        Db.SetMonthlyCellTotal(categoryId, year, month, amount, "Manual", note);
+        return Db.GetYearSnapshot(year);
     }
 
     private object CopyPrevMonth(JsonElement p)
@@ -145,8 +281,8 @@ public sealed class BridgeController
         var month = p.GetProperty("month").GetInt32();
         var overwrite = p.TryGetProperty("overwrite", out var o) && o.GetBoolean();
         var prevDate = new DateOnly(year, month, 1).AddMonths(-1);
-        var copied = _db.CopyFixedAndIncomeToMonth(prevDate.Year, prevDate.Month, year, month, overwrite);
-        return new { copied, snapshot = _db.GetYearSnapshot(year) };
+        var copied = Db.CopyFixedAndIncomeToMonth(prevDate.Year, prevDate.Month, year, month, overwrite);
+        return new { copied, snapshot = Db.GetYearSnapshot(year) };
     }
 
     private object CopyMonth(JsonElement p)
@@ -156,8 +292,8 @@ public sealed class BridgeController
         var toYear = GetInt(p, "toYear", fromYear);
         var toMonth = Math.Clamp(GetInt(p, "toMonth", 1), 1, 12);
         var overwrite = p.TryGetProperty("overwrite", out var o) && o.GetBoolean();
-        var copied = _db.CopyFixedAndIncomeToMonth(fromYear, fromMonth, toYear, toMonth, overwrite);
-        return new { copied, snapshot = _db.GetYearSnapshot(toYear) };
+        var copied = Db.CopyFixedAndIncomeToMonth(fromYear, fromMonth, toYear, toMonth, overwrite);
+        return new { copied, snapshot = Db.GetYearSnapshot(toYear) };
     }
 
     private object UpsertCategory(JsonElement p)
@@ -165,42 +301,102 @@ public sealed class BridgeController
         var cat = p.GetProperty("category").Deserialize<CategoryRecord>(JsonOpts)
                   ?? throw new InvalidOperationException("Catégorie invalide.");
         var year = GetInt(p, "year", DateTime.Today.Year);
-        var saved = _db.UpsertCategory(cat);
-        return new { category = saved, snapshot = _db.GetYearSnapshot(year) };
+        var saved = Db.UpsertCategory(cat);
+        return new { category = saved, snapshot = Db.GetYearSnapshot(year) };
     }
 
     private object DeleteCategory(JsonElement p)
     {
         var id = p.GetProperty("id").GetInt64();
         var year = GetInt(p, "year", DateTime.Today.Year);
-        _db.DeleteCategory(id);
-        return _db.GetYearSnapshot(year);
+        Db.DeleteCategory(id);
+        return Db.GetYearSnapshot(year);
     }
+
+    private object ReorderCategories(JsonElement p)
+    {
+        var ids = p.GetProperty("orderedIds").Deserialize<List<long>>(JsonOpts) ?? [];
+        var year = GetInt(p, "year", DateTime.Today.Year);
+        Db.ReorderCategories(ids);
+        return Db.GetYearSnapshot(year);
+    }
+
+    // ---- Multi-comptes & Patrimoine (#01) ----
+
+    private object UpsertAccount(JsonElement p)
+    {
+        var acc = p.GetProperty("account").Deserialize<AccountRecord>(JsonOpts)
+                  ?? throw new InvalidOperationException("Compte invalide.");
+        Db.UpsertAccount(acc);
+        return Db.GetAccounts(includeArchived: true);
+    }
+
+    private object DeleteAccount(JsonElement p)
+    {
+        Db.DeleteAccount(p.GetProperty("id").GetInt64());
+        return Db.GetAccounts(includeArchived: true);
+    }
+
+    private object InternalTransfer(JsonElement p)
+    {
+        var fromId = p.GetProperty("fromAccountId").GetInt64();
+        var toId = p.GetProperty("toAccountId").GetInt64();
+        var amount = p.GetProperty("amount").GetDecimal();
+        var date = p.TryGetProperty("date", out var d) ? d.GetString() ?? "" : "";
+        var label = p.TryGetProperty("label", out var l) ? l.GetString() ?? "" : "";
+        Db.AddInternalTransfer(fromId, toId, amount, date, label);
+        return Db.GetAccounts(includeArchived: true);
+    }
+
+    // ---- Smart Rules (#02) & Forecast (#05) ----
+
+    private object UpsertSmartRule(JsonElement p)
+    {
+        var rule = p.GetProperty("rule").Deserialize<CategorizationRuleRecord>(JsonOpts)
+                   ?? throw new InvalidOperationException("Règle invalide.");
+        Db.UpsertCategorizationRule(rule);
+        return Db.GetCategorizationRules();
+    }
+
+    private object DeleteSmartRule(JsonElement p)
+    {
+        Db.DeleteCategorizationRule(p.GetProperty("id").GetInt64());
+        return Db.GetCategorizationRules();
+    }
+
+    private object GetForecast(JsonElement p)
+    {
+        var days = GetInt(p, "days", 30);
+        var threshold = p.TryGetProperty("threshold", out var t) && t.TryGetDecimal(out var td) ? td : 200m;
+        return CashflowForecastService.ComputeForecast(Db, days, threshold);
+    }
+
+    // ---- Objectifs & Récurrences ----
 
     private object UpsertGoal(JsonElement p)
     {
         var goal = p.GetProperty("goal").Deserialize<SavingsGoalRecord>(JsonOpts)
                    ?? throw new InvalidOperationException("Objectif invalide.");
-        _db.UpsertGoal(goal);
-        return _db.GetGoals();
+        Db.UpsertGoal(goal);
+        return Db.GetGoals();
     }
 
     private object AdjustGoal(JsonElement p)
     {
-        _db.AdjustGoal(p.GetProperty("id").GetInt64(), p.GetProperty("delta").GetDecimal());
-        return _db.GetGoals();
+        Db.AdjustGoal(p.GetProperty("id").GetInt64(), p.GetProperty("delta").GetDecimal());
+        return Db.GetGoals();
     }
 
     private object DeleteGoal(JsonElement p)
     {
-        _db.DeleteGoal(p.GetProperty("id").GetInt64());
-        return _db.GetGoals();
+        Db.DeleteGoal(p.GetProperty("id").GetInt64());
+        return Db.GetGoals();
     }
 
     private object ListRecurring()
     {
         var today = DateOnly.FromDateTime(DateTime.Today);
-        return _db.GetRecurring().Select(r => new
+        return Db.GetRecurring().Select(r => new
         {
             r.Id, r.Name, r.CategoryId, r.Amount, r.Frequency, r.DayOfMonth, r.MonthOfYear, r.StartDate, r.IsActive, r.LastGenerated,
             NextDate = r.IsActive ? FinLocalDatabase.NextOccurrence(r, today)?.ToString("yyyy-MM-dd") : null
@@ -212,23 +408,27 @@ public sealed class BridgeController
         var item = p.GetProperty("item").Deserialize<RecurringRecord>(JsonOpts)
                    ?? throw new InvalidOperationException("Récurrence invalide.");
         var year = GetInt(p, "year", DateTime.Today.Year);
-        _db.UpsertRecurring(item);
-        var generated = _db.GenerateDueRecurring(DateOnly.FromDateTime(DateTime.Today));
-        return new { items = ListRecurring(), generated, snapshot = _db.GetYearSnapshot(year) };
+        Db.UpsertRecurring(item);
+        var generated = Db.GenerateDueRecurring(DateOnly.FromDateTime(DateTime.Today));
+        return new { items = ListRecurring(), generated, snapshot = Db.GetYearSnapshot(year) };
     }
 
     private object DeleteRecurring(JsonElement p)
     {
-        _db.DeleteRecurring(p.GetProperty("id").GetInt64());
+        Db.DeleteRecurring(p.GetProperty("id").GetInt64());
         return ListRecurring();
     }
+
+    // ---- Transactions, Batch, Splits, Pièces jointes ----
 
     private object ListTransactions(JsonElement p)
     {
         var year = GetInt(p, "year", DateTime.Today.Year);
         int? month = p.TryGetProperty("month", out var m) && m.ValueKind == JsonValueKind.Number ? m.GetInt32() : null;
         long? catId = p.TryGetProperty("categoryId", out var c) && c.ValueKind == JsonValueKind.Number ? c.GetInt64() : null;
-        return _db.GetTransactions(year, month, catId);
+        long? accId = p.TryGetProperty("accountId", out var a) && a.ValueKind == JsonValueKind.Number ? a.GetInt64() : null;
+        string? tag = p.TryGetProperty("tag", out var tg) && tg.ValueKind == JsonValueKind.String ? tg.GetString() : null;
+        return Db.GetTransactions(year, month, catId, accId, tag);
     }
 
     private object AddTransaction(JsonElement p)
@@ -236,8 +436,8 @@ public sealed class BridgeController
         var tx = p.GetProperty("transaction").Deserialize<TransactionRecord>(JsonOpts)
                  ?? throw new InvalidOperationException("Opération invalide.");
         var activeYear = GetInt(p, "activeYear", tx.Year > 0 ? tx.Year : DateTime.Today.Year);
-        var added = _db.AddTransaction(tx);
-        return new { transaction = added, snapshot = _db.GetYearSnapshot(activeYear) };
+        var added = Db.AddTransaction(tx);
+        return new { transaction = added, snapshot = Db.GetYearSnapshot(activeYear) };
     }
 
     private object UpdateTransaction(JsonElement p)
@@ -245,33 +445,142 @@ public sealed class BridgeController
         var tx = p.GetProperty("transaction").Deserialize<TransactionRecord>(JsonOpts)
                  ?? throw new InvalidOperationException("Opération invalide.");
         var activeYear = GetInt(p, "activeYear", tx.Year);
-        _db.UpdateTransaction(tx);
-        return _db.GetYearSnapshot(activeYear);
+        var learnRule = p.TryGetProperty("learnRule", out var lr) && lr.ValueKind == JsonValueKind.True;
+        Db.UpdateTransaction(tx);
+        if (learnRule && !string.IsNullOrWhiteSpace(tx.Label))
+        {
+            var cat = Db.GetCategories(true).FirstOrDefault(c => c.Id == tx.CategoryId);
+            if (cat is not null)
+                Db.LearnCategorizationRule(tx.Label, tx.CategoryId, cat.Section == CategorySection.Income, tx.Tags?.FirstOrDefault());
+        }
+        return Db.GetYearSnapshot(activeYear);
     }
 
     private object DeleteTransaction(JsonElement p)
     {
         var id = p.GetProperty("id").GetInt64();
         var year = GetInt(p, "year", DateTime.Today.Year);
-        _db.DeleteTransaction(id);
-        return _db.GetYearSnapshot(year);
+        Db.DeleteTransaction(id);
+        return Db.GetYearSnapshot(year);
     }
+
+    private object BatchUpdateTransactions(JsonElement p)
+    {
+        var ids = p.GetProperty("ids").Deserialize<List<long>>(JsonOpts) ?? [];
+        long? catId = p.TryGetProperty("categoryId", out var c) && c.ValueKind == JsonValueKind.Number ? c.GetInt64() : null;
+        long? accId = p.TryGetProperty("accountId", out var a) && a.ValueKind == JsonValueKind.Number ? a.GetInt64() : null;
+        string? addTag = p.TryGetProperty("addTag", out var tg) && tg.ValueKind == JsonValueKind.String ? tg.GetString() : null;
+        var year = GetInt(p, "year", DateTime.Today.Year);
+        var updated = Db.BatchUpdateTransactions(ids, catId, addTag, accId);
+        return new { updated, snapshot = Db.GetYearSnapshot(year) };
+    }
+
+    private object BatchDeleteTransactions(JsonElement p)
+    {
+        var ids = p.GetProperty("ids").Deserialize<List<long>>(JsonOpts) ?? [];
+        var year = GetInt(p, "year", DateTime.Today.Year);
+        var deleted = Db.BatchDeleteTransactions(ids);
+        return new { deleted, snapshot = Db.GetYearSnapshot(year) };
+    }
+
+    private object SetTransactionSplits(JsonElement p)
+    {
+        var txId = p.GetProperty("transactionId").GetInt64();
+        var splits = p.GetProperty("splits").Deserialize<List<TransactionSplitRecord>>(JsonOpts) ?? [];
+        var year = GetInt(p, "year", DateTime.Today.Year);
+        Db.SetTransactionSplits(txId, splits);
+        return Db.GetYearSnapshot(year);
+    }
+
+    private async Task<object> PickAndAddAttachmentAsync(JsonElement p)
+    {
+        var txId = p.GetProperty("transactionId").GetInt64();
+        var warranty = p.TryGetProperty("warrantyUntil", out var w) ? w.GetString() : null;
+        var path = await _owner.Dispatcher.InvokeAsync(() =>
+        {
+            var dlg = new OpenFileDialog
+            {
+                Title = "Joindre un ticket ou une facture (PDF / Image)",
+                Filter = "Reçus et factures (*.pdf;*.png;*.jpg;*.jpeg;*.webp)|*.pdf;*.png;*.jpg;*.jpeg;*.webp|Tous les fichiers (*.*)|*.*",
+                InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+            };
+            return dlg.ShowDialog(_owner) == true ? dlg.FileName : null;
+        });
+
+        if (string.IsNullOrWhiteSpace(path)) return new { cancelled = true };
+        var att = await Task.Run(() => Db.AddAttachmentFromFile(txId, path, warranty));
+        return new { cancelled = false, attachment = att, attachments = await Task.Run(() => Db.GetAttachments(txId)) };
+    }
+
+    private object OpenAttachment(JsonElement p)
+    {
+        var id = p.GetProperty("id").GetInt64();
+        var path = Db.GetAttachmentFilePath(id) ?? throw new FileNotFoundException("Pièce jointe introuvable.");
+        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        return new { ok = true };
+    }
+
+    private object DeleteAttachment(JsonElement p)
+    {
+        var id = p.GetProperty("id").GetInt64();
+        var txId = p.GetProperty("transactionId").GetInt64();
+        Db.DeleteAttachment(id);
+        return Db.GetAttachments(txId);
+    }
+
+    private async Task<object> OcrReceiptAsync(JsonElement p)
+    {
+        var attId = p.TryGetProperty("attachmentId", out var aEl) && aEl.ValueKind == JsonValueKind.Number ? aEl.GetInt64() : 0L;
+        string? imagePath = attId > 0 ? Db.GetAttachmentFilePath(attId) : null;
+
+        if (string.IsNullOrWhiteSpace(imagePath))
+        {
+            imagePath = await _owner.Dispatcher.InvokeAsync(() =>
+            {
+                var dlg = new OpenFileDialog
+                {
+                    Title = "Choisir une photo de ticket / facture à analyser (Ollama Vision)",
+                    Filter = "Images (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp",
+                    InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)
+                };
+                return dlg.ShowDialog(_owner) == true ? dlg.FileName : null;
+            });
+        }
+
+        if (string.IsNullOrWhiteSpace(imagePath)) return new { cancelled = true };
+
+        var settings = await Task.Run(Db.GetSettings);
+        var status = await _ollama.GetStatusAsync(settings.OllamaUrl, settings.OllamaModel);
+        if (!status.Available || status.InstalledModels.Count == 0)
+            throw new InvalidOperationException("Ollama n'est pas disponible localement. Installez un modèle vision (ex. ollama pull qwen2.5vl).");
+
+        var visionModel = status.InstalledModels.FirstOrDefault(m =>
+            m.Contains("vl", StringComparison.OrdinalIgnoreCase) ||
+            m.Contains("vision", StringComparison.OrdinalIgnoreCase) ||
+            m.Contains("llava", StringComparison.OrdinalIgnoreCase)) ?? status.SelectedModel;
+
+        var cats = await Task.Run(() => Db.GetCategories());
+        var res = await _ollama.ExtractReceiptWithVisionAsync(status.Url, visionModel, imagePath, cats);
+        return new { cancelled = false, result = res, model = visionModel };
+    }
+
+    // ---- Règles & Échéances ----
 
     private object UpsertRule(JsonElement p)
     {
         var rule = p.GetProperty("rule").Deserialize<TransferRuleRecord>(JsonOpts)
                    ?? throw new InvalidOperationException("Règle invalide.");
         var year = GetInt(p, "year", DateTime.Today.Year);
-        var saved = _db.UpsertTransferRule(rule);
-        return new { rule = saved, snapshot = _db.GetYearSnapshot(year) };
+        var saved = Db.UpsertTransferRule(rule);
+        return new { rule = saved, snapshot = Db.GetYearSnapshot(year) };
     }
 
     private object DeleteRule(JsonElement p)
     {
         var id = p.GetProperty("id").GetInt64();
         var year = GetInt(p, "year", DateTime.Today.Year);
-        _db.DeleteTransferRule(id);
-        return _db.GetYearSnapshot(year);
+        Db.DeleteTransferRule(id);
+        return Db.GetYearSnapshot(year);
     }
 
     private object CreateInstallment(JsonElement p)
@@ -279,43 +588,45 @@ public sealed class BridgeController
         var plan = p.GetProperty("plan").Deserialize<InstallmentPlanRecord>(JsonOpts)
                    ?? throw new InvalidOperationException("Échéancier invalide.");
         var year = GetInt(p, "year", plan.StartYear);
-        var saved = _db.CreateInstallmentPlan(plan);
-        return new { plan = saved, snapshot = _db.GetYearSnapshot(year) };
+        var saved = Db.CreateInstallmentPlan(plan);
+        return new { plan = saved, snapshot = Db.GetYearSnapshot(year) };
     }
 
     private object DeleteInstallment(JsonElement p)
     {
         var id = p.GetProperty("id").GetInt64();
         var year = GetInt(p, "year", DateTime.Today.Year);
-        _db.DeleteInstallmentPlan(id);
-        return _db.GetYearSnapshot(year);
+        Db.DeleteInstallmentPlan(id);
+        return Db.GetYearSnapshot(year);
     }
+
+    // ---- Onboarding & Excel ----
 
     private object StartFresh(JsonElement p)
     {
         var displayName = p.TryGetProperty("displayName", out var d) ? d.GetString() ?? "" : "";
-        _db.SeedDefaultTemplateIfEmpty();
-        var settings = _db.GetSettings() with { Onboarded = true, DisplayName = displayName };
-        _db.SaveSettings(settings);
-        return new { settings, snapshot = _db.GetYearSnapshot(settings.ActiveYear) };
+        Db.SeedDefaultTemplateIfEmpty();
+        var settings = Db.GetSettings() with { Onboarded = true, DisplayName = displayName };
+        Db.SaveSettings(settings);
+        return new { settings, snapshot = Db.GetYearSnapshot(settings.ActiveYear) };
     }
 
     private object LoadDemo(JsonElement p)
     {
         var year = GetInt(p, "year", DateTime.Today.Year);
-        var displayName = p.TryGetProperty("displayName", out var d) ? d.GetString() ?? "" : _db.GetSettings().DisplayName;
-        _db.SeedDemoData(year);
-        var settings = _db.GetSettings() with { Onboarded = true, ActiveYear = year, DisplayName = displayName };
-        _db.SaveSettings(settings);
-        return new { settings, snapshot = _db.GetYearSnapshot(year) };
+        var displayName = p.TryGetProperty("displayName", out var d) ? d.GetString() ?? "" : Db.GetSettings().DisplayName;
+        Db.SeedDemoData(year);
+        var settings = Db.GetSettings() with { Onboarded = true, ActiveYear = year, DisplayName = displayName };
+        Db.SaveSettings(settings);
+        return new { settings, snapshot = Db.GetYearSnapshot(year) };
     }
 
     private object ResetAllData(JsonElement p)
     {
         var year = GetInt(p, "year", DateTime.Today.Year);
-        _db.ClearAllBudgetData();
-        _db.SeedDefaultTemplateIfEmpty();
-        return _db.GetYearSnapshot(year);
+        Db.ClearAllBudgetData();
+        Db.SeedDefaultTemplateIfEmpty();
+        return Db.GetYearSnapshot(year);
     }
 
     private async Task<object> PickAndImportExcelAsync(JsonElement p)
@@ -324,7 +635,6 @@ public sealed class BridgeController
         var replace = !p.TryGetProperty("replace", out var rep) || rep.GetBoolean();
         var useDesktopBudget = p.TryGetProperty("useDesktopBudget", out var udb) && udb.ValueKind == JsonValueKind.True;
 
-        // Sécurité (SEC-06) : jamais de chemin arbitraire venu du JS ; seul le Budget.xlsx détecté côté C# ou un dialogue natif Windows est accepté.
         var path = useDesktopBudget ? FindDesktopBudgetExcel() : null;
 
         if (string.IsNullOrWhiteSpace(path))
@@ -344,16 +654,16 @@ public sealed class BridgeController
         if (string.IsNullOrWhiteSpace(path))
             return new { cancelled = true };
 
-        var summary = await Task.Run(() => BudgetExcelService.ImportBudgetExcel(_db, path, year, replace));
-        var settings = _db.GetSettings() with { Onboarded = true, ActiveYear = year };
-        _db.SaveSettings(settings);
+        var summary = await Task.Run(() => BudgetExcelService.ImportBudgetExcel(Db, path, year, replace));
+        var settings = Db.GetSettings() with { Onboarded = true, ActiveYear = year };
+        Db.SaveSettings(settings);
 
         return new
         {
             cancelled = false,
             summary,
             settings,
-            snapshot = _db.GetYearSnapshot(year)
+            snapshot = Db.GetYearSnapshot(year)
         };
     }
 
@@ -375,19 +685,21 @@ public sealed class BridgeController
         if (string.IsNullOrWhiteSpace(path))
             return new { cancelled = true };
 
-        var currency = CurrencyInfo.ToSymbol(_db.GetSettings().Currency);
-        await Task.Run(() => BudgetExcelService.ExportBudgetExcel(_db, year, path, currency));
+        var currency = CurrencyInfo.ToSymbol(Db.GetSettings().Currency);
+        await Task.Run(() => BudgetExcelService.ExportBudgetExcel(Db, year, path, currency));
         return new { cancelled = false, path };
     }
 
-    private async Task<object> PickAndPreviewCsvAsync()
+    // ---- Import universel CSV / OFX / QFX / QIF (#15) ----
+
+    private async Task<object> PickAndPreviewBankFileAsync()
     {
         var path = await _owner.Dispatcher.InvokeAsync(() =>
         {
             var dlg = new OpenFileDialog
             {
-                Title = "Importer un relevé bancaire (.csv)",
-                Filter = "Fichiers CSV (*.csv)|*.csv|Tous les fichiers (*.*)|*.*",
+                Title = "Importer un relevé bancaire (CSV, OFX, QFX, QIF)",
+                Filter = "Relevés bancaires (*.csv;*.ofx;*.qfx;*.qif)|*.csv;*.ofx;*.qfx;*.qif|Tous les fichiers (*.*)|*.*",
                 InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
             };
             return dlg.ShowDialog(_owner) == true ? dlg.FileName : null;
@@ -396,16 +708,67 @@ public sealed class BridgeController
         if (string.IsNullOrWhiteSpace(path))
             return new { cancelled = true };
 
-        var cats = _db.GetCategories();
-        var hashes = _db.GetExistingExternalHashes();
-        var rows = await Task.Run(() => BankCsvImportService.ParseCsv(path, cats, hashes));
-        return new { cancelled = false, fileName = Path.GetFileName(path), rows };
+        var cats = await Task.Run(() => Db.GetCategories());
+        var hashes = await Task.Run(Db.GetExistingExternalHashes);
+        var rules = await Task.Run(Db.GetCategorizationRules);
+
+        var fileName = Path.GetFileName(path);
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        var rawText = await Task.Run(() =>
+        {
+            var bytes = File.ReadAllBytes(path);
+            if (bytes.Length > BankCsvImportService.MaxCsvFileBytes)
+                throw new InvalidOperationException("Le fichier dépasse la taille maximale autorisée (25 Mo).");
+            try { return new UTF8Encoding(false, true).GetString(bytes); }
+            catch { return Encoding.Latin1.GetString(bytes); }
+        });
+
+        _lastImportedRawText = rawText;
+        _lastImportedFileName = fileName;
+
+        var rows = await Task.Run(() => BankImportUniversalService.ParseAnyBankContent(fileName, rawText, cats, hashes, rules));
+        var rawPreview = ext is ".csv" or ".txt" ? BankImportUniversalService.PreviewRawCsvText(fileName, rawText) : null;
+        return new { cancelled = false, fileName, format = ext.TrimStart('.').ToUpperInvariant(), rows, rawPreview };
+    }
+
+    private object PreviewDroppedBankFile(JsonElement p)
+    {
+        var fileName = p.GetProperty("fileName").GetString() ?? "releve.csv";
+        var content = p.GetProperty("content").GetString() ?? "";
+        _lastImportedRawText = content;
+        _lastImportedFileName = fileName;
+
+        var cats = Db.GetCategories();
+        var hashes = Db.GetExistingExternalHashes();
+        var rules = Db.GetCategorizationRules();
+        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+
+        var rows = BankImportUniversalService.ParseAnyBankContent(fileName, content, cats, hashes, rules);
+        var rawPreview = ext is ".csv" or ".txt" or "" ? BankImportUniversalService.PreviewRawCsvText(fileName, content) : null;
+        return new { cancelled = false, fileName, format = (ext.TrimStart('.') is { Length: > 0 } e ? e : "csv").ToUpperInvariant(), rows, rawPreview };
+    }
+
+    private object ReparseCsvWithMapping(JsonElement p)
+    {
+        if (string.IsNullOrWhiteSpace(_lastImportedRawText))
+            throw new InvalidOperationException("Aucun fichier CSV en mémoire. Choisissez d'abord un fichier.");
+        var mapping = p.GetProperty("mapping").Deserialize<CsvColumnMapping>(JsonOpts)
+                      ?? throw new InvalidOperationException("Mapping de colonnes invalide.");
+        var cats = Db.GetCategories();
+        var hashes = Db.GetExistingExternalHashes();
+        var rules = Db.GetCategorizationRules();
+        var rows = BankImportUniversalService.ParseCsvWithMapping(_lastImportedRawText, mapping, cats, hashes, rules);
+        return new { fileName = _lastImportedFileName ?? "releve.csv", rows };
     }
 
     private object CommitCsv(JsonElement p)
     {
         var year = GetInt(p, "year", DateTime.Today.Year);
+        long? accountId = p.TryGetProperty("accountId", out var a) && a.ValueKind == JsonValueKind.Number && a.GetInt64() > 0 ? a.GetInt64() : null;
+        var learnRules = !p.TryGetProperty("learnRules", out var lr) || lr.GetBoolean();
         var rows = p.GetProperty("rows").Deserialize<List<CsvCommitItem>>(JsonOpts) ?? [];
+        var catById = Db.GetCategories(true).ToDictionary(c => c.Id);
+
         var toInsert = rows
             .Where(r => r.CategoryId > 0 && r.Amount > 0)
             .Select(r => new TransactionRecord(
@@ -419,15 +782,55 @@ public sealed class BridgeController
                 IsMonthlyBase: false,
                 Source: "CsvImport",
                 InstallmentPlanId: null,
-                ExternalHash: r.ExternalHash));
+                ExternalHash: r.ExternalHash,
+                AccountId: accountId,
+                Tags: string.IsNullOrWhiteSpace(r.Tag) ? null : [r.Tag!]))
+            .ToList();
 
-        var added = _db.AddTransactionsBatch(toInsert);
-        return new { added, snapshot = _db.GetYearSnapshot(year) };
+        var added = Db.AddTransactionsBatch(toInsert);
+
+        // #02 : apprentissage automatique des Smart Rules depuis l'import validé
+        if (learnRules)
+        {
+            foreach (var r in rows.Where(x => x.CategoryId > 0 && !string.IsNullOrWhiteSpace(x.Label)))
+            {
+                if (catById.TryGetValue(r.CategoryId, out var cat))
+                    Db.LearnCategorizationRule(r.Label, r.CategoryId, cat.Section == CategorySection.Income, r.Tag);
+            }
+        }
+
+        return new { added, snapshot = Db.GetYearSnapshot(year) };
     }
+
+    // ---- Export PDF natif (#12) ----
+
+    private async Task<object> ExportPdfAsync(JsonElement p)
+    {
+        var year = GetInt(p, "year", DateTime.Today.Year);
+        var path = await _owner.Dispatcher.InvokeAsync(() =>
+        {
+            var dlg = new SaveFileDialog
+            {
+                Title = "Exporter le bilan en PDF",
+                Filter = "Document PDF (*.pdf)|*.pdf",
+                FileName = $"FinLocal_Bilan_{year}.pdf",
+                InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Desktop)
+            };
+            return dlg.ShowDialog(_owner) == true ? dlg.FileName : null;
+        });
+
+        if (string.IsNullOrWhiteSpace(path))
+            return new { cancelled = true };
+
+        var ok = await _exportPdf(path);
+        return new { cancelled = !ok, path };
+    }
+
+    // ---- Ollama v2 (#18) ----
 
     private async Task<object> GetOllamaStatusAsync(JsonElement p)
     {
-        var s = _db.GetSettings();
+        var s = await Task.Run(Db.GetSettings);
         var url = p.TryGetProperty("url", out var u) && !string.IsNullOrWhiteSpace(u.GetString()) ? u.GetString()! : s.OllamaUrl;
         var model = p.TryGetProperty("model", out var m) && !string.IsNullOrWhiteSpace(m.GetString()) ? m.GetString()! : s.OllamaModel;
         var force = p.TryGetProperty("force", out var f) && f.ValueKind == JsonValueKind.True;
@@ -438,16 +841,16 @@ public sealed class BridgeController
     {
         var text = p.GetProperty("text").GetString() ?? "";
         var useAi = !p.TryGetProperty("useAi", out var a) || a.GetBoolean();
-        var cats = await Task.Run(() => _db.GetCategories());
+        var cats = await Task.Run(() => Db.GetCategories());
+        var rules = await Task.Run(Db.GetCategorizationRules);
 
         if (!useAi)
-            return NaturalLanguageParser.ParseOffline(text, cats);
+            return NaturalLanguageParser.ParseOffline(text, cats, rules: rules);
 
-        var settings = await Task.Run(_db.GetSettings);
+        var settings = await Task.Run(Db.GetSettings);
         if (!settings.AiEnabled)
-            return NaturalLanguageParser.ParseOffline(text, cats);
+            return NaturalLanguageParser.ParseOffline(text, cats, rules: rules);
 
-        // Annule toute analyse IA précédente encore en vol pour ne pas saturer le GPU pendant la frappe
         CancellationTokenSource cts;
         lock (_quickParseLock)
         {
@@ -459,9 +862,13 @@ public sealed class BridgeController
 
         var status = await _ollama.GetStatusAsync(settings.OllamaUrl, settings.OllamaModel, forceRefresh: false, ct: cts.Token);
         if (status.Available && status.InstalledModels.Count > 0)
-            return await _ollama.ParseQuickEntryWithAiAsync(status.Url, status.SelectedModel, text, cats, cts.Token);
+        {
+            var offline = NaturalLanguageParser.ParseOffline(text, cats, rules: rules);
+            var aiRes = await _ollama.ParseQuickEntryWithAiAsync(status.Url, status.SelectedModel, text, cats, cts.Token);
+            return aiRes with { Tags = offline.Tags };
+        }
 
-        return NaturalLanguageParser.ParseOffline(text, cats);
+        return NaturalLanguageParser.ParseOffline(text, cats, rules: rules);
     }
 
     private async Task<object> ChatAsync(JsonElement p)
@@ -473,17 +880,51 @@ public sealed class BridgeController
             ? h.Deserialize<List<ChatMessageDto>>(JsonOpts) ?? []
             : [];
 
-        var settings = await Task.Run(_db.GetSettings);
+        var settings = await Task.Run(Db.GetSettings);
         var status = await _ollama.GetStatusAsync(settings.OllamaUrl, settings.OllamaModel, forceRefresh: false);
         if (!status.Available)
             throw new InvalidOperationException(status.Error ?? "Ollama n'est pas détecté en local. Lance Ollama puis réessaie.");
         if (status.InstalledModels.Count == 0)
             throw new InvalidOperationException("Aucun modèle installé dans Ollama (lance : ollama pull qwen2.5:7b).");
 
-        var ctx = await Task.Run(() => _db.BuildCompactAiContext(year, month));
+        var ctx = await Task.Run(() => Db.BuildCompactAiContext(year, month));
         var reply = await _ollama.ChatAboutBudgetAsync(status.Url, status.SelectedModel, ctx, history, question, settings.Currency);
         return new { reply, model = status.SelectedModel };
     }
+
+    private async Task<object> ChatStreamAsync(JsonElement p)
+    {
+        var streamId = p.TryGetProperty("streamId", out var sid) ? sid.GetString() ?? "" : "";
+        var question = p.GetProperty("question").GetString() ?? "";
+        var year = GetInt(p, "year", DateTime.Today.Year);
+        var month = GetInt(p, "month", DateTime.Today.Month);
+        var history = p.TryGetProperty("history", out var h)
+            ? h.Deserialize<List<ChatMessageDto>>(JsonOpts) ?? []
+            : [];
+
+        var settings = await Task.Run(Db.GetSettings);
+        var status = await _ollama.GetStatusAsync(settings.OllamaUrl, settings.OllamaModel, forceRefresh: false);
+        if (!status.Available)
+            throw new InvalidOperationException(status.Error ?? "Ollama n'est pas détecté en local.");
+        if (status.InstalledModels.Count == 0)
+            throw new InvalidOperationException("Aucun modèle installé dans Ollama (lance : ollama pull qwen2.5:7b).");
+
+        var (reply, toolsUsed) = await _ollama.ChatStreamWithToolsAsync(
+            status.Url,
+            status.SelectedModel,
+            Db,
+            year,
+            month,
+            history,
+            question,
+            settings.Currency,
+            chunk => _emitEvent("ai.chunk", new { streamId, chunk }),
+            tool => _emitEvent("ai.tool", new { streamId, tool }));
+
+        return new { reply, model = status.SelectedModel, toolsUsed };
+    }
+
+    // ---- Sauvegardes ----
 
     private async Task<object> ExportDbBackupAsync()
     {
@@ -500,7 +941,7 @@ public sealed class BridgeController
         });
 
         if (string.IsNullOrWhiteSpace(path)) return new { cancelled = true };
-        await Task.Run(() => _db.BackupToFile(path));
+        await Task.Run(() => Db.BackupToFile(path));
         return new { cancelled = false, path };
     }
 
@@ -518,21 +959,21 @@ public sealed class BridgeController
         });
 
         if (string.IsNullOrWhiteSpace(path)) return new { cancelled = true };
-        await Task.Run(() => _db.RestoreFromFile(path));
-        var settings = _db.GetSettings();
+        await Task.Run(() => Db.RestoreFromFile(path));
+        var settings = Db.GetSettings();
         _onThemeChanged(settings.Theme);
         return new
         {
             cancelled = false,
             path,
             settings,
-            snapshot = _db.GetYearSnapshot(settings.ActiveYear)
+            snapshot = Db.GetYearSnapshot(settings.ActiveYear)
         };
     }
 
     private object OpenDataFolder()
     {
-        var dir = Path.GetDirectoryName(_db.DbPath);
+        var dir = Path.GetDirectoryName(_vault.DbPath);
         if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
             Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
         return new { ok = true };
@@ -558,5 +999,5 @@ public sealed class BridgeController
     private static int GetInt(JsonElement p, string prop, int fallback) =>
         p.ValueKind == JsonValueKind.Object && p.TryGetProperty(prop, out var el) && el.TryGetInt32(out var v) ? v : fallback;
 
-    private sealed record CsvCommitItem(string Date, string Label, decimal Amount, long CategoryId, string? ExternalHash);
+    private sealed record CsvCommitItem(string Date, string Label, decimal Amount, long CategoryId, string? ExternalHash, string? Tag = null);
 }

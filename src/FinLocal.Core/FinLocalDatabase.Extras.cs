@@ -25,8 +25,8 @@ public sealed partial class FinLocalDatabase
                 name TEXT NOT NULL,
                 icon TEXT NOT NULL DEFAULT '',
                 color TEXT NOT NULL DEFAULT '#6366F1',
-                target REAL NOT NULL DEFAULT 0,
-                saved REAL NOT NULL DEFAULT 0,
+                target INTEGER NOT NULL DEFAULT 0,
+                saved INTEGER NOT NULL DEFAULT 0,
                 target_date TEXT NULL,
                 sort_order INTEGER NOT NULL DEFAULT 0
             );
@@ -35,7 +35,7 @@ public sealed partial class FinLocalDatabase
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
-                amount REAL NOT NULL,
+                amount INTEGER NOT NULL,
                 frequency TEXT NOT NULL DEFAULT 'monthly',
                 day_of_month INTEGER NOT NULL DEFAULT 1,
                 month_of_year INTEGER NOT NULL DEFAULT 1,
@@ -50,7 +50,8 @@ public sealed partial class FinLocalDatabase
     private static readonly HashSet<string> AllowedTables = new(StringComparer.OrdinalIgnoreCase)
     {
         "categories", "transactions", "installment_plans", "transfer_rules",
-        "transfer_rule_items", "settings", "savings_goals", "recurring_items"
+        "transfer_rule_items", "settings", "savings_goals", "recurring_items",
+        "accounts", "categorization_rules", "transaction_splits", "tags", "transaction_tags", "attachments"
     };
 
     private static bool ColumnExists(SqliteConnection conn, string table, string column)
@@ -87,8 +88,8 @@ public sealed partial class FinLocalDatabase
                 Name: r.GetString(1),
                 Icon: r.GetString(2),
                 Color: r.GetString(3),
-                Target: Math.Round(Convert.ToDecimal(r.GetDouble(4)), 2),
-                Saved: Math.Round(Convert.ToDecimal(r.GetDouble(5)), 2),
+                Target: ReadMoney(r, 4),
+                Saved: ReadMoney(r, 5),
                 TargetDate: r.IsDBNull(6) ? null : r.GetString(6),
                 SortOrder: r.GetInt32(7)));
         }
@@ -123,8 +124,8 @@ public sealed partial class FinLocalDatabase
         cmd.Parameters.AddWithValue("$n", SanitizeText(goal.Name, 120));
         cmd.Parameters.AddWithValue("$i", SanitizeText(goal.Icon, 16));
         cmd.Parameters.AddWithValue("$c", SanitizeHexColor(goal.Color, "#6366F1"));
-        cmd.Parameters.AddWithValue("$t", (double)Math.Round(goal.Target, 2));
-        cmd.Parameters.AddWithValue("$s", (double)Math.Max(0, Math.Round(goal.Saved, 2)));
+        cmd.Parameters.AddWithValue("$t", ToCents(goal.Target));
+        cmd.Parameters.AddWithValue("$s", ToCents(Math.Max(0, goal.Saved)));
         cmd.Parameters.AddWithValue("$d", targetDate is null ? DBNull.Value : targetDate);
         var id = Convert.ToInt64(cmd.ExecuteScalar());
         return GetGoals().First(g => g.Id == id);
@@ -136,8 +137,8 @@ public sealed partial class FinLocalDatabase
         using (var conn = Open())
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "UPDATE savings_goals SET saved = MAX(0, ROUND(saved + $d, 2)) WHERE id = $id";
-            cmd.Parameters.AddWithValue("$d", (double)delta);
+            cmd.CommandText = "UPDATE savings_goals SET saved = MAX(0, saved + $d) WHERE id = $id";
+            cmd.Parameters.AddWithValue("$d", ToCents(delta));
             cmd.Parameters.AddWithValue("$id", id);
             if (cmd.ExecuteNonQuery() == 0) throw new InvalidOperationException("Objectif introuvable.");
         }
@@ -171,7 +172,7 @@ public sealed partial class FinLocalDatabase
                 Id: r.GetInt64(0),
                 Name: r.GetString(1),
                 CategoryId: r.GetInt64(2),
-                Amount: Math.Round(Convert.ToDecimal(r.GetDouble(3)), 2),
+                Amount: ReadMoney(r, 3),
                 Frequency: r.GetString(4),
                 DayOfMonth: r.GetInt32(5),
                 MonthOfYear: r.GetInt32(6),
@@ -225,7 +226,7 @@ public sealed partial class FinLocalDatabase
         }
         cmd.Parameters.AddWithValue("$n", SanitizeText(item.Name, 160));
         cmd.Parameters.AddWithValue("$c", item.CategoryId);
-        cmd.Parameters.AddWithValue("$a", (double)Math.Round(item.Amount, 2));
+        cmd.Parameters.AddWithValue("$a", ToCents(item.Amount));
         cmd.Parameters.AddWithValue("$f", freq);
         cmd.Parameters.AddWithValue("$d", Math.Clamp(item.DayOfMonth, 1, 31));
         cmd.Parameters.AddWithValue("$m", Math.Clamp(item.MonthOfYear, 1, 12));
