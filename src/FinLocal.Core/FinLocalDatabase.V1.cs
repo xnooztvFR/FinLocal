@@ -189,18 +189,20 @@ public sealed partial class FinLocalDatabase
         var accounts = new List<AccountRecord>();
         using var conn = Open();
 
+        var todayIso = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", Inv);
         var deltaByAcc = new Dictionary<long, long>();
         using (var sumCmd = conn.CreateCommand())
         {
-            // Somme signée des opérations liées à chaque compte (revenus +, dépenses -, virements internes signés par section)
+            // Somme signée des opérations échues (<= aujourd'hui) liées à chaque compte (revenus & remboursements +, dépenses -)
             sumCmd.CommandText = """
                 SELECT t.account_id,
-                       SUM(CASE WHEN c.section = 0 THEN t.amount ELSE -t.amount END)
+                       SUM(CASE WHEN c.section = 0 OR t.linked_transaction_id IS NOT NULL THEN t.amount ELSE -t.amount END)
                 FROM transactions t
                 INNER JOIN categories c ON c.id = t.category_id
-                WHERE t.account_id IS NOT NULL
+                WHERE t.account_id IS NOT NULL AND t.tx_date <= $today
                 GROUP BY t.account_id
                 """;
+            sumCmd.Parameters.AddWithValue("$today", todayIso);
             using var r = sumCmd.ExecuteReader();
             while (r.Read())
                 deltaByAcc[r.GetInt64(0)] = r.IsDBNull(1) ? 0L : r.GetInt64(1);
@@ -265,7 +267,8 @@ public sealed partial class FinLocalDatabase
         cmd.Parameters.AddWithValue("$i", icon);
         cmd.Parameters.AddWithValue("$a", acc.IsArchived ? 1 : 0);
         var id = Convert.ToInt64(cmd.ExecuteScalar());
-        return GetAccounts(includeArchived: true).First(x => x.Id == id);
+        return GetAccounts(includeArchived: true).FirstOrDefault(x => x.Id == id)
+            ?? throw new InvalidOperationException("Compte introuvable.");
     }
 
     public void DeleteAccount(long id)
@@ -437,8 +440,17 @@ public sealed partial class FinLocalDatabase
         cmd.Parameters.AddWithValue("$inc", rule.IsIncome ? 1 : 0);
         cmd.Parameters.AddWithValue("$h", Math.Max(0, rule.HitCount));
         cmd.Parameters.AddWithValue("$act", rule.IsActive ? 1 : 0);
-        var id = Convert.ToInt64(cmd.ExecuteScalar());
-        return GetCategorizationRules().First(x => x.Id == id);
+        long id;
+        try
+        {
+            id = Convert.ToInt64(cmd.ExecuteScalar());
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
+        {
+            throw new InvalidOperationException($"Une règle existe déjà pour le motif « {pattern} ».");
+        }
+        return GetCategorizationRules().FirstOrDefault(x => x.Id == id)
+            ?? throw new InvalidOperationException("Règle introuvable.");
     }
 
     public void DeleteCategorizationRule(long id)
@@ -547,7 +559,7 @@ public sealed partial class FinLocalDatabase
 
         foreach (var tag in cleanTags)
         {
-            var color = TagPalette[Math.Abs(tag.GetHashCode()) % TagPalette.Length];
+            var color = TagPalette[(uint)tag.GetHashCode() % (uint)TagPalette.Length];
             using (var insTag = conn.CreateCommand())
             {
                 insTag.Transaction = tx;
@@ -637,7 +649,7 @@ public sealed partial class FinLocalDatabase
             var clean = SanitizeText(addTag.TrimStart('#'), 40).ToLowerInvariant();
             if (clean.Length > 0)
             {
-                var color = TagPalette[Math.Abs(clean.GetHashCode()) % TagPalette.Length];
+                var color = TagPalette[(uint)clean.GetHashCode() % (uint)TagPalette.Length];
                 using (var ins = conn.CreateCommand())
                 {
                     ins.Transaction = tx;
@@ -679,10 +691,35 @@ public sealed partial class FinLocalDatabase
         var validIds = ids.Where(x => x > 0).Distinct().ToList();
         if (validIds.Count == 0) return 0;
 
-        using var conn = Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"DELETE FROM transactions WHERE is_monthly_base = 0 AND id IN ({string.Join(",", validIds)})";
-        return cmd.ExecuteNonQuery();
+        var idList = string.Join(",", validIds);
+        var filesToRemove = new List<string>();
+        int deleted;
+        using (var conn = Open())
+        {
+            using var tx = conn.BeginTransaction();
+            using (var sel = conn.CreateCommand())
+            {
+                sel.Transaction = tx;
+                sel.CommandText = $"SELECT stored_name FROM attachments WHERE transaction_id IN ({idList})";
+                using var r = sel.ExecuteReader();
+                while (r.Read()) filesToRemove.Add(r.GetString(0));
+            }
+            using (var unlink = conn.CreateCommand())
+            {
+                unlink.Transaction = tx;
+                unlink.CommandText = $"UPDATE transactions SET linked_transaction_id = NULL WHERE linked_transaction_id IN ({idList})";
+                unlink.ExecuteNonQuery();
+            }
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = $"DELETE FROM transactions WHERE is_monthly_base = 0 AND id IN ({idList})";
+                deleted = cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+        DeleteAttachmentFilesSafe(filesToRemove);
+        return deleted;
     }
 
     // ---- #13 Réorganisation Drag & Drop des catégories ----
@@ -757,22 +794,33 @@ public sealed partial class FinLocalDatabase
         var warranty = NormalizeDate(warrantyUntil);
         var createdAt = DateTime.UtcNow.ToString("yyyy-MM-dd", Inv);
 
-        using var conn = Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            INSERT INTO attachments(transaction_id, file_name, stored_name, mime_type, size_bytes, warranty_until, created_at)
-            VALUES($tid, $fn, $sn, $m, $sz, $w, $ca);
-            SELECT last_insert_rowid();
-            """;
-        cmd.Parameters.AddWithValue("$tid", transactionId);
-        cmd.Parameters.AddWithValue("$fn", fileName);
-        cmd.Parameters.AddWithValue("$sn", storedName);
-        cmd.Parameters.AddWithValue("$m", mime);
-        cmd.Parameters.AddWithValue("$sz", info.Length);
-        cmd.Parameters.AddWithValue("$w", warranty is null ? DBNull.Value : warranty);
-        cmd.Parameters.AddWithValue("$ca", createdAt);
-        var id = Convert.ToInt64(cmd.ExecuteScalar());
-        return new AttachmentRecord(id, transactionId, fileName, mime, info.Length, warranty, createdAt);
+        try
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO attachments(transaction_id, file_name, stored_name, mime_type, size_bytes, warranty_until, created_at)
+                VALUES($tid, $fn, $sn, $m, $sz, $w, $ca);
+                SELECT last_insert_rowid();
+                """;
+            cmd.Parameters.AddWithValue("$tid", transactionId);
+            cmd.Parameters.AddWithValue("$fn", fileName);
+            cmd.Parameters.AddWithValue("$sn", storedName);
+            cmd.Parameters.AddWithValue("$m", mime);
+            cmd.Parameters.AddWithValue("$sz", info.Length);
+            cmd.Parameters.AddWithValue("$w", warranty is null ? DBNull.Value : warranty);
+            cmd.Parameters.AddWithValue("$ca", createdAt);
+            var id = Convert.ToInt64(cmd.ExecuteScalar());
+            return new AttachmentRecord(id, transactionId, fileName, mime, info.Length, warranty, createdAt);
+        }
+        catch
+        {
+            if (File.Exists(dstPath))
+            {
+                try { File.Delete(dstPath); } catch { }
+            }
+            throw;
+        }
     }
 
     public string? GetAttachmentFilePath(long attachmentId)

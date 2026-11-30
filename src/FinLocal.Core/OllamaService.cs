@@ -12,9 +12,48 @@ public sealed class OllamaService
     private const int MaxHistoryMessageLength = 1500;
     private const int MaxQuickInputLength = 300;
 
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(45) };
+    private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
     private readonly object _cacheLock = new();
     private (string Key, OllamaStatus Status, DateTime ExpiresAt)? _statusCache;
+
+    private static bool TryReadDecimalSafe(JsonElement obj, string prop, out decimal value)
+    {
+        value = 0m;
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(prop, out var el)) return false;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDecimal(out value)) return true;
+        if (el.ValueKind == JsonValueKind.String)
+        {
+            var s = (el.GetString() ?? "").Trim().Replace(" ", "").Replace(",", ".");
+            return decimal.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out value);
+        }
+        return false;
+    }
+
+    private static bool TryReadInt32Safe(JsonElement obj, string prop, out int value)
+    {
+        value = 0;
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(prop, out var el)) return false;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out value)) return true;
+        if (el.ValueKind == JsonValueKind.String)
+            return int.TryParse(el.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        return false;
+    }
+
+    private static bool TryReadInt64Safe(JsonElement obj, string prop, out long value)
+    {
+        value = 0;
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(prop, out var el)) return false;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out value)) return true;
+        if (el.ValueKind == JsonValueKind.String)
+            return long.TryParse(el.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        return false;
+    }
+
+    private static string? TryReadStringSafe(JsonElement obj, string prop)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(prop, out var el)) return null;
+        return el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+    }
 
     /// <summary>
     /// Valide qu'une URL Ollama utilise http/https et pointe strictement vers la machine locale (loopback)
@@ -164,24 +203,26 @@ public sealed class OllamaService
             using var parsedDoc = JsonDocument.Parse(content);
             var parsed = parsedDoc.RootElement;
 
-            var amount = parsed.TryGetProperty("amount", out var aEl) && aEl.TryGetDecimal(out var dec) && dec > 0
+            var amount = TryReadDecimalSafe(parsed, "amount", out var dec) && dec > 0
                 ? Math.Round(dec, 2)
                 : offline.Amount;
 
-            var catId = parsed.TryGetProperty("categoryId", out var cEl) && cEl.TryGetInt64(out var cid)
+            var catId = TryReadInt64Safe(parsed, "categoryId", out var cid)
                 ? categories.FirstOrDefault(c => c.Id == cid)?.Id
                 : offline.CategoryId;
 
             var catName = categories.FirstOrDefault(c => c.Id == catId)?.Name ?? offline.CategoryName;
-            var label = parsed.TryGetProperty("label", out var lEl) && !string.IsNullOrWhiteSpace(lEl.GetString())
-                ? lEl.GetString()!.Trim()
+            var rawLabel = TryReadStringSafe(parsed, "label");
+            var label = !string.IsNullOrWhiteSpace(rawLabel)
+                ? rawLabel.Trim()
                 : offline.Label;
 
-            var date = parsed.TryGetProperty("date", out var dEl) && DateOnly.TryParseExact(dEl.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate)
+            var rawDate = TryReadStringSafe(parsed, "date");
+            var date = DateOnly.TryParseExact(rawDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate)
                 ? parsedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
                 : offline.Date;
 
-            return new ParsedQuickEntry(amount, catId ?? offline.CategoryId, catName, label, date, UsedAi: true, Confidence: 0.96);
+            return new ParsedQuickEntry(amount, catId ?? offline.CategoryId, catName, label, date, UsedAi: true, Confidence: 0.96, Tags: offline.Tags);
         }
         catch
         {
@@ -381,10 +422,8 @@ public sealed class OllamaService
 
     public static string ExecuteReadOnlyTool(FinLocalDatabase db, string name, JsonElement args, int defaultYear, int defaultMonth)
     {
-        int? GetOptInt(string prop) =>
-            args.ValueKind == JsonValueKind.Object && args.TryGetProperty(prop, out var el) && el.TryGetInt32(out var v) ? v : null;
-        string? GetOptStr(string prop) =>
-            args.ValueKind == JsonValueKind.Object && args.TryGetProperty(prop, out var el) ? el.GetString() : null;
+        int? GetOptInt(string prop) => TryReadInt32Safe(args, prop, out var v) ? v : null;
+        string? GetOptStr(string prop) => TryReadStringSafe(args, prop);
 
         return name switch
         {
@@ -540,12 +579,13 @@ public sealed class OllamaService
         using var parsedDoc = JsonDocument.Parse(content);
         var root = parsedDoc.RootElement;
 
-        decimal? amount = root.TryGetProperty("amount", out var aEl) && aEl.TryGetDecimal(out var dec) && dec > 0
+        decimal? amount = TryReadDecimalSafe(root, "amount", out var dec) && dec > 0
             ? Math.Round(dec, 2) : null;
-        string? date = root.TryGetProperty("date", out var dEl) && DateOnly.TryParseExact(dEl.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
+        var rawDate = TryReadStringSafe(root, "date");
+        string? date = DateOnly.TryParseExact(rawDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
             ? d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
-        string? label = root.TryGetProperty("label", out var lEl) && !string.IsNullOrWhiteSpace(lEl.GetString())
-            ? lEl.GetString()!.Trim() : null;
+        var rawLabel = TryReadStringSafe(root, "label");
+        string? label = !string.IsNullOrWhiteSpace(rawLabel) ? rawLabel.Trim() : null;
 
         long? catId = null;
         if (!string.IsNullOrWhiteSpace(label))

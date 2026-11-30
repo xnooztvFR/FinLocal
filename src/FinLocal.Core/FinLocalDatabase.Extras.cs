@@ -319,7 +319,7 @@ public sealed partial class FinLocalDatabase
             using var tx = conn.BeginTransaction();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = "UPDATE recurring_items SET last_generated = $d WHERE id = $id";
+            cmd.CommandText = "UPDATE recurring_items SET last_generated = $d WHERE id = $id AND (last_generated IS NULL OR last_generated < $d)";
             var pD = cmd.Parameters.Add("$d", SqliteType.Text);
             var pId = cmd.Parameters.Add("$id", SqliteType.Integer);
             pD.Value = today.ToString("yyyy-MM-dd", Inv);

@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { AccountRecord, AppSettings, BootstrapPayload, OllamaStatus, RecurringItem, SavingsGoal, UpdateCheckResult, VaultStatus, YearSnapshot } from './types';
+import type { AccountRecord, AppSettings, BootstrapPayload, CategoryRecord, OllamaStatus, RecurringItem, SavingsGoal, UpdateCheckResult, VaultStatus, YearSnapshot } from './types';
 
 export type PageId = 'dashboard' | 'year' | 'operations' | 'accounts' | 'goals' | 'rules' | 'analysis' | 'settings';
 
@@ -33,6 +33,7 @@ export interface AppCtx {
   boot: BootstrapPayload;
   settings: AppSettings;
   snapshot: YearSnapshot;
+  allCategories: CategoryRecord[];
   currency: string;
   year: number;
   month: number;

@@ -184,7 +184,7 @@ export function YearPage() {
     if (res && !res.cancelled) toast(`Exporté : ${res.path}`);
   }
 
-  const savedSoFar = snapshot.months.slice(0, Math.max(last, 1)).reduce((s, m) => s + m.netSavings, 0);
+  const savedSoFar = snapshot.months.slice(0, span).reduce((s, m) => s + m.netSavings, 0);
   const netMax = Math.max(1, ...snapshot.months.map((m) => Math.abs(m.netSavings)));
 
   return (
@@ -603,7 +603,7 @@ function CellEditor({
     callHost<TransactionRecord[]>('transactions.list', { year, month, categoryId: row.category.id })
       .then((list) => {
         if (!alive) return;
-        const d = list.filter((t) => !t.isMonthlyBase);
+        const d = list.filter((t) => !t.isMonthlyBase && !t.isInternalTransfer && !t.linkedTransactionId);
         setDated({ count: d.length, sum: d.reduce((s, t) => s + t.amount, 0) });
       })
       .catch(() => undefined);

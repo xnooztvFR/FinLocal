@@ -60,20 +60,26 @@ public static class SubscriptionRadarService
             var stableCount = amounts.Count(a => Math.Abs(a - median) / median <= 0.45m);
             if (stableCount < 2 || (double)stableCount / amounts.Count < 0.7) continue;
 
-            var ordered = list.OrderBy(t => t.Date).ThenBy(t => t.Id).ToList();
-            var latest = ordered[^1];
-            var previous = ordered[^2];
+            var latest = byMonth[^1].OrderByDescending(t => t.Date).ThenByDescending(t => t.Id).First();
+            var previous = byMonth[^2].OrderByDescending(t => t.Date).ThenByDescending(t => t.Id).First();
 
-            // Vérifier si l'abonnement est toujours actif (vu dans les 75 derniers jours)
+            // Vérifier si l'abonnement est toujours actif (vu dans les 95 derniers jours)
             if (!DateOnly.TryParseExact(latest.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var lastDate)) continue;
             if (now.DayNumber - lastDate.DayNumber > 95) continue;
 
-            var hasIncrease = latest.Amount > previous.Amount + 0.05m && (latest.Amount - previous.Amount) / previous.Amount <= 0.6m;
+            var hasIncrease = previous.Amount > 0m
+                && latest.Amount > previous.Amount + 0.05m
+                && (latest.Amount - previous.Amount) / previous.Amount <= 0.6m;
+
+            var normKey = BudgetExcelService.Normalize(key);
             var alreadyRecurring = recurring.Any(r =>
-                r.IsActive && (
-                    BudgetExcelService.Normalize(r.Name).Contains(BudgetExcelService.Normalize(key), StringComparison.Ordinal) ||
-                    BudgetExcelService.Normalize(key).Contains(BudgetExcelService.Normalize(r.Name), StringComparison.Ordinal) ||
-                    (r.CategoryId == latest.CategoryId && Math.Abs(r.Amount - latest.Amount) < 1m)));
+            {
+                if (!r.IsActive) return false;
+                var normRec = BudgetExcelService.Normalize(r.Name);
+                var nameMatch = normRec.Length >= 3 && normKey.Length >= 3 &&
+                    (normRec.Contains(normKey, StringComparison.Ordinal) || normKey.Contains(normRec, StringComparison.Ordinal));
+                return nameMatch || (r.CategoryId == latest.CategoryId && Math.Abs(r.Amount - latest.Amount) < 1m);
+            });
 
             var displayName = CultureInfo.CurrentCulture.TextInfo.ToTitleCase(key.ToLowerInvariant());
             candidates.Add(new SubscriptionCandidate(

@@ -289,11 +289,14 @@ function AccountModal({ initial, onClose, onSaved }: { initial: AccountRecord; o
   const [color, setColor] = useState(initial.color || '#4F46E5');
   const [icon, setIcon] = useState(initial.icon || typeMeta(initial.type).icon);
   const [isArchived, setIsArchived] = useState(initial.isArchived);
+  const [busy, setBusy] = useState(false);
 
   async function save() {
+    if (busy) return;
     if (!name.trim()) return toast('Indiquez un nom de compte.', { kind: 'error' });
     const bal = initialBalance.trim() === '' ? 0 : evalSimpleAmount(initialBalance);
     if (bal === null) return toast('Solde de départ invalide.', { kind: 'error' });
+    setBusy(true);
     const res = await run(
       () =>
         callHost<AccountRecord[]>('accounts.upsert', {
@@ -309,6 +312,7 @@ function AccountModal({ initial, onClose, onSaved }: { initial: AccountRecord; o
         }),
       'Enregistrement'
     );
+    setBusy(false);
     if (!res) return;
     toast(initial.id ? 'Compte mis à jour.' : 'Compte créé.');
     await onSaved();
@@ -318,17 +322,17 @@ function AccountModal({ initial, onClose, onSaved }: { initial: AccountRecord; o
     <Modal title={initial.id ? 'Modifier le compte' : 'Nouveau compte'} onClose={onClose} footer={
       <>
         <button className="btn" onClick={onClose}>Annuler</button>
-        <button className="btn btn-primary" onClick={save}>Enregistrer</button>
+        <button className="btn btn-primary" onClick={save} disabled={busy}>{busy ? 'Enregistrement…' : 'Enregistrer'}</button>
       </>
     }>
-      <div className="stack" style={{ gap: 14 }}>
-        <div className="field">
-          <label className="label">Nom du compte</label>
+      <div className="stack" style={{ gap: 12 }}>
+        <label className="field">
+          Nom du compte
           <input className="input" autoFocus placeholder="Ex. Compte courant, Livret A, PEA…" value={name} onChange={(e) => setName(e.target.value)} />
-        </div>
-        <div className="row" style={{ gap: 12 }}>
+        </label>
+        <div className="row" style={{ gap: 10 }}>
           <div className="field grow">
-            <label className="label">Type</label>
+            Type
             <Select<AccountType>
               ariaLabel="Type de compte"
               value={type}
@@ -343,17 +347,17 @@ function AccountModal({ initial, onClose, onSaved }: { initial: AccountRecord; o
               options={ACCOUNT_TYPES.map((t) => ({ value: t.value, label: t.label, icon: t.icon }))}
             />
           </div>
-          <div className="field" style={{ width: 90 }}>
-            <label className="label">Icône</label>
+          <label className="field" style={{ width: 84 }}>
+            Icône
             <input className="input" value={icon} onChange={(e) => setIcon(e.target.value)} style={{ textAlign: 'center', fontSize: 18 }} />
-          </div>
+          </label>
         </div>
-        <div className="field">
-          <label className="label">Solde de départ (négatif pour un crédit/emprunt)</label>
+        <label className="field">
+          Solde de départ (négatif pour un crédit/emprunt)
           <input className="input num" inputMode="decimal" placeholder="0,00" value={initialBalance} onChange={(e) => setInitialBalance(e.target.value)} />
-        </div>
+        </label>
         <div className="field">
-          <label className="label">Couleur</label>
+          Couleur
           <div className="row" style={{ gap: 8 }}>
             {ACCOUNT_COLORS.map((c) => (
               <button
@@ -391,15 +395,19 @@ function InternalTransferModal({ accounts, onClose, onSaved }: { accounts: Accou
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(todayIso());
   const [label, setLabel] = useState('Virement interne');
+  const [busy, setBusy] = useState(false);
 
   async function save() {
+    if (busy) return;
     const val = evalSimpleAmount(amount);
     if (!val || val <= 0) return toast('Indiquez un montant positif.', { kind: 'error' });
     if (fromId === toId) return toast('Choisissez deux comptes différents.', { kind: 'error' });
+    setBusy(true);
     const res = await run(
       () => callHost<AccountRecord[]>('accounts.transfer', { fromAccountId: fromId, toAccountId: toId, amount: val, date, label: label.trim() || 'Virement interne' }),
       'Virement'
     );
+    setBusy(false);
     if (!res) return;
     toast(`Virement interne de ${formatMoney(val, currency)} enregistré (neutre dans le budget).`);
     await onSaved();
@@ -411,35 +419,35 @@ function InternalTransferModal({ accounts, onClose, onSaved }: { accounts: Accou
     <Modal title="Virement interne entre comptes" onClose={onClose} footer={
       <>
         <button className="btn" onClick={onClose}>Annuler</button>
-        <button className="btn btn-primary" onClick={save}>Enregistrer le virement</button>
+        <button className="btn btn-primary" onClick={save} disabled={busy}>{busy ? 'Enregistrement…' : 'Enregistrer le virement'}</button>
       </>
     }>
-      <div className="stack" style={{ gap: 14 }}>
+      <div className="stack" style={{ gap: 12 }}>
         <p className="muted" style={{ fontSize: 13 }}>
           Un virement interne met à jour les soldes des deux comptes sans gonfler vos revenus ni vos dépenses mensuelles.
         </p>
         <div className="field">
-          <label className="label">Compte source (débité)</label>
+          Compte source (débité)
           <Select<number> ariaLabel="Compte source" value={fromId} onChange={setFromId} options={opts} />
         </div>
         <div className="field">
-          <label className="label">Compte destination (crédité)</label>
+          Compte destination (crédité)
           <Select<number> ariaLabel="Compte destination" value={toId} onChange={setToId} options={opts} />
         </div>
-        <div className="row" style={{ gap: 12 }}>
-          <div className="field grow">
-            <label className="label">Montant</label>
+        <div className="row" style={{ gap: 10 }}>
+          <label className="field grow">
+            Montant
             <input className="input num" autoFocus inputMode="decimal" placeholder="200,00" value={amount} onChange={(e) => setAmount(e.target.value)} />
-          </div>
-          <div className="field">
-            <label className="label">Date</label>
+          </label>
+          <label className="field">
+            Date
             <input className="input num" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          </div>
+          </label>
         </div>
-        <div className="field">
-          <label className="label">Libellé</label>
+        <label className="field">
+          Libellé
           <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} />
-        </div>
+        </label>
       </div>
     </Modal>
   );

@@ -16,6 +16,7 @@ interface ModalProps {
 }
 
 export function Modal({ title, onClose, children, footer, wide, locked, headExtra, bodyClassName }: ModalProps) {
+  const overlayRef = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -54,10 +55,13 @@ export function Modal({ title, onClose, children, footer, wide, locked, headExtr
   useEffect(() => {
     if (locked || !onClose) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
+      if (e.key !== 'Escape') return;
+      // Ne pas fermer la modale si un menu <Select> est ouvert ou si une autre modale est au-dessus
+      if (document.querySelector('.sel-pop')) return;
+      const overlays = document.querySelectorAll('.overlay');
+      if (overlays.length > 0 && overlays[overlays.length - 1] !== overlayRef.current) return;
+      e.stopPropagation();
+      onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -65,6 +69,7 @@ export function Modal({ title, onClose, children, footer, wide, locked, headExtr
 
   return (
     <div
+      ref={overlayRef}
       className="overlay"
       onMouseDown={(e) => {
         if (!locked && onClose && e.target === e.currentTarget) onClose();
@@ -129,8 +134,8 @@ export function Logo({ size = 28 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden="true">
       <rect width="28" height="28" rx="8" fill="var(--ink)" />
-      <rect x="7" y="15" width="3.5" height="6" rx="1.2" fill="var(--side)" />
-      <rect x="12.25" y="10" width="3.5" height="11" rx="1.2" fill="var(--side)" />
+      <rect x="7" y="15" width="3.5" height="6" rx="1.2" fill="var(--ink-inv)" />
+      <rect x="12.25" y="10" width="3.5" height="11" rx="1.2" fill="var(--ink-inv)" />
       <rect x="17.5" y="7" width="3.5" height="14" rx="1.2" fill="#7D97FF" />
     </svg>
   );

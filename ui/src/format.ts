@@ -196,7 +196,7 @@ export function sectionTone(section: CategorySection): string {
 }
 
 export function sectionColorVar(section: CategorySection): string {
-  return section === 'income' ? 'var(--pos-bright)' : section === 'fixed' ? 'var(--accent)' : 'var(--lilac-bar)';
+  return section === 'income' ? 'var(--sec-income)' : section === 'fixed' ? 'var(--accent)' : 'var(--sec-variable)';
 }
 
 export function sourceLabel(source: string, isMonthlyBase: boolean): string {

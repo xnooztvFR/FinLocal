@@ -67,11 +67,27 @@ public static partial class BankImportUniversalService
         var lines = cleaned.Replace("\r\n", "\n").Replace("\r", "\n")
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        var first = lines.FirstOrDefault() ?? "";
-        var sep = DetectSeparator(first);
-        var headers = lines.Length > 0 ? SplitLine(lines[0], sep) : [];
-        var samples = lines.Skip(1).Take(6).Select(l => SplitLine(l, sep)).ToList();
-        return new RawCsvPreview(fileName, sep == '\t' ? "\\t" : sep.ToString(), headers, samples, lines.Length);
+        var headerIdx = 0;
+        var bestScore = -1;
+        var probeCount = Math.Min(15, lines.Length);
+        for (var i = 0; i < probeCount; i++)
+        {
+            var s = DetectSeparator(lines[i]);
+            var cols = SplitLine(lines[i], s);
+            if (cols.Length < 2) continue;
+            var norm = BudgetExcelService.Normalize(lines[i]);
+            var score = cols.Length;
+            if (norm.Contains("date")) score += 5;
+            if (norm.Contains("libelle") || norm.Contains("label") || norm.Contains("operation") || norm.Contains("description")) score += 5;
+            if (norm.Contains("montant") || norm.Contains("debit") || norm.Contains("credit") || norm.Contains("amount")) score += 5;
+            if (score > bestScore) { bestScore = score; headerIdx = i; }
+        }
+
+        var headerLine = lines.Length > headerIdx ? lines[headerIdx] : "";
+        var sep = DetectSeparator(headerLine);
+        var headers = lines.Length > headerIdx ? SplitLine(headerLine, sep) : [];
+        var samples = lines.Skip(headerIdx + 1).Take(6).Select(l => SplitLine(l, sep)).ToList();
+        return new RawCsvPreview(fileName, sep.ToString(), headers, samples, lines.Length);
     }
 
     public static List<CsvPreviewRow> ParseCsvWithMapping(
@@ -196,7 +212,11 @@ public static partial class BankImportUniversalService
                 TryParseAnyDate(curDate, out var date) &&
                 TryParseAnyAmount(curAmt, out var signed) && signed != 0)
             {
-                var label = string.IsNullOrWhiteSpace(curPayee) ? (curMemo ?? "Opération QIF") : curPayee.Trim();
+                var payee = (curPayee ?? "").Trim();
+                var memo = (curMemo ?? "").Trim();
+                var label = string.IsNullOrWhiteSpace(payee)
+                    ? (string.IsNullOrWhiteSpace(memo) ? "Opération QIF" : memo)
+                    : (string.IsNullOrWhiteSpace(memo) || memo.Equals(payee, StringComparison.OrdinalIgnoreCase) ? payee : $"{payee} — {memo}");
                 var isIncome = signed > 0;
                 var absAmt = Math.Round(Math.Abs(signed), 2);
                 var dateStr = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -274,6 +294,10 @@ public static partial class BankImportUniversalService
 
     private static string ReadTextSmart(string filePath)
     {
+        var info = new FileInfo(filePath);
+        if (!info.Exists) throw new FileNotFoundException("Fichier introuvable.", filePath);
+        if (info.Length > BankCsvImportService.MaxCsvFileBytes)
+            throw new InvalidOperationException("Le fichier dépasse la taille maximale autorisée (25 Mo).");
         var bytes = File.ReadAllBytes(filePath);
         try { return new UTF8Encoding(false, true).GetString(bytes); }
         catch { return Encoding.Latin1.GetString(bytes); }
@@ -282,7 +306,7 @@ public static partial class BankImportUniversalService
     private static string ExtractOfxTag(string block, string tag)
     {
         var m = Regex.Match(block, $@"<{tag}>([^<\r\n]+)", RegexOptions.IgnoreCase);
-        return m.Success ? m.Groups[1].Value.Trim() : "";
+        return m.Success ? System.Net.WebUtility.HtmlDecode(m.Groups[1].Value.Trim()) : "";
     }
 
     private static bool TryParseOfxDate(string raw, out DateOnly date)
@@ -327,7 +351,7 @@ public static partial class BankImportUniversalService
     private static bool TryParseAnyDate(string raw, out DateOnly date)
     {
         var clean = raw.Trim().Trim('"').Replace("'", "/");
-        string[] fmts = ["dd/MM/yyyy", "d/M/yyyy", "yyyy-MM-dd", "dd-MM-yyyy", "dd/MM/yy", "MM/dd/yyyy", "M/d/yyyy", "yyyy/MM/dd"];
+        string[] fmts = ["dd/MM/yyyy", "d/M/yyyy", "yyyy-MM-dd", "dd-MM-yyyy", "dd/MM/yy", "d/M/yy", "MM/dd/yyyy", "M/d/yyyy", "MM/dd/yy", "M/d/yy", "yyyy/MM/dd"];
         if (DateOnly.TryParseExact(clean, fmts, CultureInfo.InvariantCulture, DateTimeStyles.None, out date))
             return true;
         if (DateTime.TryParse(clean, CultureInfo.GetCultureInfo("fr-FR"), DateTimeStyles.None, out var dt))
@@ -341,7 +365,9 @@ public static partial class BankImportUniversalService
 
     private static bool TryParseAnyAmount(string raw, out decimal val)
     {
-        var clean = (raw ?? "").Trim().Trim('"')
+        var trimmed = (raw ?? "").Trim().Trim('"');
+        var isAccountingNeg = trimmed.StartsWith('(') && trimmed.EndsWith(')');
+        var clean = trimmed
             .Replace("\u00A0", "").Replace("\u202F", "").Replace("\u2212", "-").Replace(" ", "");
         clean = new string(clean.Where(c => char.IsDigit(c) || c is ',' or '.' or '-' or '+').ToArray());
         if (string.IsNullOrWhiteSpace(clean)) { val = 0; return false; }
@@ -349,7 +375,10 @@ public static partial class BankImportUniversalService
             clean = clean.LastIndexOf(',') > clean.LastIndexOf('.') ? clean.Replace(".", "").Replace(",", ".") : clean.Replace(",", "");
         else if (clean.Contains(','))
             clean = clean.Replace(",", ".");
-        return decimal.TryParse(clean, NumberStyles.Any, CultureInfo.InvariantCulture, out val);
+        if (!decimal.TryParse(clean, NumberStyles.Any, CultureInfo.InvariantCulture, out val))
+            return false;
+        if (isAccountingNeg && val > 0) val = -val;
+        return true;
     }
 
     private static string UniqueHash(string baseKey, HashSet<string> seen)

@@ -29,6 +29,11 @@ export function SettingsPage() {
   const [checking, setChecking] = useState(false);
   const [vaultModal, setVaultModal] = useState<'enable' | 'change' | 'disable' | 'hello' | null>(null);
 
+  useEffect(() => {
+    setName(settings.displayName);
+    setOllamaUrl(settings.ollamaUrl);
+  }, [settings.displayName, settings.ollamaUrl]);
+
   const scrollTo = (id: string) => document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   /* ───── Données ───── */

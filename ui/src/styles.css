@@ -57,8 +57,8 @@
   --neg: #E11D48;
   --neg-soft: rgba(225, 29, 72, 0.08);
   --neg-halo: rgba(225, 29, 72, 0.14);
-  --warn: #A16207;
-  --warn-soft: rgba(202, 138, 4, 0.12);
+  --warn: #7C3AED;
+  --warn-soft: rgba(124, 58, 237, 0.12);
 
   --bar-day: #6366F1;
   --bar-fixed: #C9C9DC;
@@ -107,8 +107,8 @@
   --neg: #FB7185;
   --neg-soft: rgba(251, 113, 133, 0.13);
   --neg-halo: rgba(251, 113, 133, 0.22);
-  --warn: #FDE68A;
-  --warn-soft: rgba(250, 204, 21, 0.13);
+  --warn: #C4B5FD;
+  --warn-soft: rgba(196, 181, 253, 0.15);
 
   --bar-day: #818CF8;
   --bar-fixed: #3B3B5C;
@@ -525,10 +525,10 @@ input[type='date']::-webkit-calendar-picker-indicator, input[type='month']::-web
 /* ═════════════════════════ Opérations ═════════════════════════ */
 .ops-layout { flex: 1; min-height: 0; display: flex; gap: 20px; }
 .ops-list { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 26px; display: flex; flex-direction: column; overflow: hidden; }
-.ops-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 16px; }
-.ops-stats > div { padding: 12px 16px; border-radius: 16px; }
-.ops-stats .k { font-size: 12px; font-weight: 650; }
-.ops-stats .v { font-family: var(--display); font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
+.ops-stats { display: flex; align-items: center; gap: 10px; padding: 12px 14px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.ops-stats > div:not(.grow) { flex: 1 1 115px; padding: 10px 14px; border-radius: 14px; }
+.ops-stats .k { font-size: 11.5px; font-weight: 650; }
+.ops-stats .v { font-family: var(--display); font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
 .ops-scroll { flex: 1; overflow: auto; padding: 0 12px 12px; }
 .day-head { display: flex; align-items: baseline; padding: 14px 12px 6px; font-size: 13px; }
 .day-head .d { flex: 1; font-weight: 650; color: var(--ink-2); }
@@ -801,9 +801,15 @@ input[type='date']::-webkit-calendar-picker-indicator, input[type='month']::-web
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 22px;
-  padding: 32px 28px;
-  box-shadow: var(--shadow-lg, 0 20px 60px rgba(15, 23, 42, 0.14));
+  padding: 28px 26px;
+  box-shadow: var(--pop-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
   text-align: center;
+}
+.vault-card form {
+  text-align: left;
 }
 .vault-icon {
   width: 56px;
@@ -994,6 +1000,7 @@ input[type='date']::-webkit-calendar-picker-indicator, input[type='month']::-web
 
 /* ═══════════════════ v1.0 : Export PDF natif (@media print) ═══════════════════ */
 @media print {
+  .rail-wrap,
   .rail,
   .no-print,
   .batch-bar,
@@ -1001,7 +1008,9 @@ input[type='date']::-webkit-calendar-picker-indicator, input[type='month']::-web
     display: none !important;
   }
   .shell {
-    grid-template-columns: 1fr !important;
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
   }
   .main {
     overflow: visible !important;

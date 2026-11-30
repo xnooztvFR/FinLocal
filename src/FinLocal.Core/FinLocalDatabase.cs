@@ -231,28 +231,55 @@ public sealed partial class FinLocalDatabase
             }
         }
 
-        for (var attempt = 0; ; attempt++)
+        var oldPassword = _password;
+        var oldConnectionString = _connectionString;
+        try
         {
-            try
+            for (var attempt = 0; ; attempt++)
             {
-                File.Move(tmpPath, DbPath, overwrite: true);
-                break;
+                try
+                {
+                    File.Move(tmpPath, DbPath, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 5)
+                {
+                    SqliteConnection.ClearAllPools();
+                    Thread.Sleep(60 * (attempt + 1));
+                }
             }
-            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 5)
+
+            _password = string.IsNullOrEmpty(targetPassword) ? null : targetPassword;
+            _connectionString = BuildConnectionString(DbPath, _password);
+
+            // Vérification immédiate que la nouvelle base s'ouvre proprement
+            using var verifyConn = Open();
+            using var verifyCmd = verifyConn.CreateCommand();
+            verifyCmd.CommandText = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; SELECT COUNT(1) FROM sqlite_master;";
+            verifyCmd.ExecuteNonQuery();
+
+            // CRITIQUE SEC-01 : supprimer immédiatement la copie temporaire potentiellement en clair
+            if (File.Exists(backupPath))
             {
-                SqliteConnection.ClearAllPools();
-                Thread.Sleep(60 * (attempt + 1));
+                try { File.Delete(backupPath); } catch { }
             }
         }
-
-        _password = string.IsNullOrEmpty(targetPassword) ? null : targetPassword;
-        _connectionString = BuildConnectionString(DbPath, _password);
-
-        // Vérification immédiate que la nouvelle base s'ouvre proprement
-        using var verifyConn = Open();
-        using var verifyCmd = verifyConn.CreateCommand();
-        verifyCmd.CommandText = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;";
-        verifyCmd.ExecuteNonQuery();
+        catch
+        {
+            // Rollback atomique en cas d'échec
+            SqliteConnection.ClearAllPools();
+            _password = oldPassword;
+            _connectionString = oldConnectionString;
+            if (File.Exists(backupPath))
+            {
+                try { File.Copy(backupPath, DbPath, overwrite: true); File.Delete(backupPath); } catch { }
+            }
+            if (File.Exists(tmpPath))
+            {
+                try { File.Delete(tmpPath); } catch { }
+            }
+            throw;
+        }
     }
 
     private void EnsureSchema()
@@ -568,10 +595,12 @@ public sealed partial class FinLocalDatabase
         if (File.Exists(fullDst))
             File.Delete(fullDst);
 
-        using var conn = Open();
         if (!string.IsNullOrEmpty(_password))
         {
-            // Conserve le chiffrement SQLCipher AES-256 dans le fichier de sauvegarde
+            // Connexion non poolée pour garantir l'absence d'état ATTACH résiduel en cas d'erreur
+            var unpooled = new SqliteConnectionStringBuilder(_connectionString) { Pooling = false }.ToString();
+            using var conn = new SqliteConnection(unpooled);
+            conn.Open();
             long uv;
             using (var uvCmd = conn.CreateCommand())
             {
@@ -580,14 +609,38 @@ public sealed partial class FinLocalDatabase
             }
             var escDst = fullDst.Replace("'", "''");
             var escKey = _password.Replace("'", "''");
-            using (var c = conn.CreateCommand())
+            var attached = false;
+            try
             {
-                c.CommandText = $"ATTACH DATABASE '{escDst}' AS bkp KEY '{escKey}'; SELECT sqlcipher_export('bkp'); PRAGMA bkp.user_version = {uv}; DETACH DATABASE bkp;";
-                c.ExecuteNonQuery();
+                using (var c = conn.CreateCommand())
+                {
+                    c.CommandText = $"ATTACH DATABASE '{escDst}' AS bkp KEY '{escKey}';";
+                    c.ExecuteNonQuery();
+                    attached = true;
+                }
+                using (var c = conn.CreateCommand())
+                {
+                    c.CommandText = $"SELECT sqlcipher_export('bkp'); PRAGMA bkp.user_version = {uv};";
+                    c.ExecuteNonQuery();
+                }
+            }
+            finally
+            {
+                if (attached)
+                {
+                    try
+                    {
+                        using var det = conn.CreateCommand();
+                        det.CommandText = "DETACH DATABASE bkp;";
+                        det.ExecuteNonQuery();
+                    }
+                    catch { }
+                }
             }
         }
         else
         {
+            using var conn = Open();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "VACUUM INTO $dst";
             cmd.Parameters.AddWithValue("$dst", fullDst);
@@ -661,14 +714,36 @@ public sealed partial class FinLocalDatabase
                 File.Delete(sidecar);
         }
 
-        File.Copy(sourcePath, DbPath, overwrite: true);
-        _password = effectiveSrcPwd;
-        _connectionString = BuildConnectionString(DbPath, _password);
-        EnsureSchema();
+        var prevCs = _connectionString;
+        try
+        {
+            File.Copy(sourcePath, DbPath, overwrite: true);
+            _password = effectiveSrcPwd;
+            _connectionString = BuildConnectionString(DbPath, _password);
+            EnsureSchema();
 
-        // Si la base active était chiffrée avec un code différent (ou si la sauvegarde était en clair), ré-appliquer le chiffrement actif
-        if (!string.IsNullOrEmpty(previousActivePassword) && previousActivePassword != _password)
-            ReExportWithKey(previousActivePassword);
+            // Si la base active était chiffrée avec un code différent (ou si la sauvegarde était en clair), ré-appliquer le chiffrement actif
+            if (!string.IsNullOrEmpty(previousActivePassword) && previousActivePassword != _password)
+                ReExportWithKey(previousActivePassword);
+        }
+        catch
+        {
+            SqliteConnection.ClearAllPools();
+            _password = previousActivePassword;
+            _connectionString = prevCs;
+            if (File.Exists(safetyPath))
+            {
+                try { File.Copy(safetyPath, DbPath, overwrite: true); } catch { }
+            }
+            throw;
+        }
+        finally
+        {
+            if (File.Exists(safetyPath))
+            {
+                try { File.Delete(safetyPath); } catch { }
+            }
+        }
 
         // Assainir les réglages potentiellement piégés dans une sauvegarde restaurée (ex. ollama_url distant)
         var restored = GetSettings();
@@ -680,29 +755,93 @@ public sealed partial class FinLocalDatabase
             SaveSettings(restored with { OllamaUrl = safeUrl, Theme = safeTheme });
     }
 
+    public void ClearYearTransactions(int year)
+    {
+        var filesToRemove = new List<string>();
+        using (var conn = Open())
+        {
+            using var tx = conn.BeginTransaction();
+            using (var sel = conn.CreateCommand())
+            {
+                sel.Transaction = tx;
+                sel.CommandText = """
+                    SELECT a.stored_name FROM attachments a
+                    INNER JOIN transactions t ON t.id = a.transaction_id
+                    WHERE t.year = $y
+                    """;
+                sel.Parameters.AddWithValue("$y", year);
+                using var r = sel.ExecuteReader();
+                while (r.Read()) filesToRemove.Add(r.GetString(0));
+            }
+            using (var unlink = conn.CreateCommand())
+            {
+                unlink.Transaction = tx;
+                unlink.CommandText = """
+                    UPDATE transactions SET linked_transaction_id = NULL
+                    WHERE linked_transaction_id IN (SELECT id FROM transactions WHERE year = $y)
+                    """;
+                unlink.Parameters.AddWithValue("$y", year);
+                unlink.ExecuteNonQuery();
+            }
+            using (var del = conn.CreateCommand())
+            {
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM transactions WHERE year = $y";
+                del.Parameters.AddWithValue("$y", year);
+                del.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+        DeleteAttachmentFilesSafe(filesToRemove);
+    }
+
     public void ClearAllBudgetData()
     {
-        using var conn = Open();
-        using var tx = conn.BeginTransaction();
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = """
-            DELETE FROM attachments;
-            DELETE FROM transaction_tags;
-            DELETE FROM tags;
-            DELETE FROM transaction_splits;
-            DELETE FROM categorization_rules;
-            DELETE FROM recurring_items;
-            DELETE FROM savings_goals;
-            DELETE FROM transfer_rule_items;
-            DELETE FROM transfer_rules;
-            DELETE FROM transactions;
-            DELETE FROM installment_plans;
-            DELETE FROM accounts;
-            DELETE FROM categories;
-            """;
-        cmd.ExecuteNonQuery();
-        tx.Commit();
+        var filesToRemove = new List<string>();
+        using (var conn = Open())
+        {
+            using var tx = conn.BeginTransaction();
+            using (var sel = conn.CreateCommand())
+            {
+                sel.Transaction = tx;
+                sel.CommandText = "SELECT stored_name FROM attachments";
+                using var r = sel.ExecuteReader();
+                while (r.Read()) filesToRemove.Add(r.GetString(0));
+            }
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                DELETE FROM attachments;
+                DELETE FROM transaction_tags;
+                DELETE FROM tags;
+                DELETE FROM transaction_splits;
+                DELETE FROM categorization_rules;
+                DELETE FROM recurring_items;
+                DELETE FROM savings_goals;
+                DELETE FROM transfer_rule_items;
+                DELETE FROM transfer_rules;
+                DELETE FROM transactions;
+                DELETE FROM installment_plans;
+                DELETE FROM accounts;
+                DELETE FROM categories;
+                """;
+            cmd.ExecuteNonQuery();
+            tx.Commit();
+        }
+        DeleteAttachmentFilesSafe(filesToRemove);
+    }
+
+    internal void DeleteAttachmentFilesSafe(IEnumerable<string> storedNames)
+    {
+        foreach (var stored in storedNames)
+        {
+            if (string.IsNullOrWhiteSpace(stored)) continue;
+            var path = Path.Combine(AttachmentsDirectory, Path.GetFileName(stored));
+            if (File.Exists(path))
+            {
+                try { File.Delete(path); } catch { }
+            }
+        }
     }
 
     // ---- Settings ----
@@ -1052,9 +1191,12 @@ public sealed partial class FinLocalDatabase
 
         foreach (var item in transactions)
         {
-            if (item.CategoryId <= 0 || item.Amount == 0) continue;
+            if (item.CategoryId <= 0) continue;
+            if (!item.IsMonthlyBase && item.Amount <= 0) continue;
+            if (item.IsMonthlyBase && item.Amount == 0) continue;
             if (!DateOnly.TryParseExact(item.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
-                d = new DateOnly(item.Year > 0 ? item.Year : DateTime.Today.Year, Math.Clamp(item.Month > 0 ? item.Month : DateTime.Today.Month, 1, 12), 1);
+                d = new DateOnly(Math.Clamp(item.Year > 0 ? item.Year : DateTime.Today.Year, MinYear, MaxYear), Math.Clamp(item.Month > 0 ? item.Month : DateTime.Today.Month, 1, 12), 1);
+            if (d.Year < MinYear || d.Year > MaxYear) continue;
 
             pD.Value = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             pY.Value = d.Year;
@@ -1131,11 +1273,36 @@ public sealed partial class FinLocalDatabase
 
     public void DeleteTransaction(long id)
     {
-        using var conn = Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "DELETE FROM transactions WHERE id = $id";
-        cmd.Parameters.AddWithValue("$id", id);
-        cmd.ExecuteNonQuery();
+        var filesToRemove = new List<string>();
+        using (var conn = Open())
+        {
+            using var tx = conn.BeginTransaction();
+            using (var sel = conn.CreateCommand())
+            {
+                sel.Transaction = tx;
+                sel.CommandText = "SELECT stored_name FROM attachments WHERE transaction_id = $id";
+                sel.Parameters.AddWithValue("$id", id);
+                using var r = sel.ExecuteReader();
+                while (r.Read()) filesToRemove.Add(r.GetString(0));
+            }
+            // Détacher les remboursements liés pour qu'ils ne disparaissent pas des totaux
+            using (var unlink = conn.CreateCommand())
+            {
+                unlink.Transaction = tx;
+                unlink.CommandText = "UPDATE transactions SET linked_transaction_id = NULL WHERE linked_transaction_id = $id";
+                unlink.Parameters.AddWithValue("$id", id);
+                unlink.ExecuteNonQuery();
+            }
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = "DELETE FROM transactions WHERE id = $id";
+                cmd.Parameters.AddWithValue("$id", id);
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+        DeleteAttachmentFilesSafe(filesToRemove);
     }
 
     /// <summary>
@@ -1173,18 +1340,53 @@ public sealed partial class FinLocalDatabase
         var targetCents = ToCents(targetTotal);
 
         long detailedSumCents = 0;
+        // 1. Opérations datées non ventilées (hors virements internes et remboursements liés)
         using (var sumCmd = conn.CreateCommand())
         {
             sumCmd.Transaction = tx;
             sumCmd.CommandText = """
-                SELECT COALESCE(SUM(amount), 0)
-                FROM transactions
-                WHERE category_id = $c AND year = $y AND month = $m AND is_monthly_base = 0 AND is_internal_transfer = 0
+                SELECT COALESCE(SUM(t.amount), 0)
+                FROM transactions t
+                WHERE t.category_id = $c AND t.year = $y AND t.month = $m
+                  AND t.is_monthly_base = 0 AND t.is_internal_transfer = 0 AND t.linked_transaction_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
                 """;
             sumCmd.Parameters.AddWithValue("$c", categoryId);
             sumCmd.Parameters.AddWithValue("$y", year);
             sumCmd.Parameters.AddWithValue("$m", month);
-            detailedSumCents = Convert.ToInt64(sumCmd.ExecuteScalar());
+            detailedSumCents += Convert.ToInt64(sumCmd.ExecuteScalar());
+        }
+        // 2. Parts ventilées (splits) rattachées à cette catégorie
+        using (var splitCmd = conn.CreateCommand())
+        {
+            splitCmd.Transaction = tx;
+            splitCmd.CommandText = """
+                SELECT COALESCE(SUM(s.amount), 0)
+                FROM transaction_splits s
+                INNER JOIN transactions t ON t.id = s.transaction_id
+                WHERE s.category_id = $c AND t.year = $y AND t.month = $m
+                  AND t.is_internal_transfer = 0 AND t.linked_transaction_id IS NULL
+                """;
+            splitCmd.Parameters.AddWithValue("$c", categoryId);
+            splitCmd.Parameters.AddWithValue("$y", year);
+            splitCmd.Parameters.AddWithValue("$m", month);
+            detailedSumCents += Convert.ToInt64(splitCmd.ExecuteScalar());
+        }
+        // 3. Remboursements liés qui viennent en déduction de cette catégorie
+        using (var refCmd = conn.CreateCommand())
+        {
+            refCmd.Transaction = tx;
+            refCmd.CommandText = """
+                SELECT COALESCE(SUM(t.amount), 0)
+                FROM transactions t
+                INNER JOIN transactions p ON p.id = t.linked_transaction_id
+                WHERE p.category_id = $c AND t.year = $y AND t.month = $m
+                  AND t.is_internal_transfer = 0
+                """;
+            refCmd.Parameters.AddWithValue("$c", categoryId);
+            refCmd.Parameters.AddWithValue("$y", year);
+            refCmd.Parameters.AddWithValue("$m", month);
+            detailedSumCents -= Convert.ToInt64(refCmd.ExecuteScalar());
         }
 
         using (var delCmd = conn.CreateCommand())
@@ -1291,6 +1493,12 @@ public sealed partial class FinLocalDatabase
 
     public TransferRuleRecord UpsertTransferRule(TransferRuleRecord rule)
     {
+        var name = SanitizeText(rule.Name, 140);
+        if (string.IsNullOrWhiteSpace(name))
+            throw new InvalidOperationException("Donnez un nom à la règle de virement.");
+        var desc = SanitizeText(rule.Description, 300);
+        var items = rule.Items ?? [];
+
         using var conn = Open();
         using var tx = conn.BeginTransaction();
 
@@ -1304,8 +1512,8 @@ public sealed partial class FinLocalDatabase
                 VALUES($n, $d, $m, $o, $a);
                 SELECT last_insert_rowid();
                 """;
-            cmd.Parameters.AddWithValue("$n", rule.Name.Trim());
-            cmd.Parameters.AddWithValue("$d", rule.Description.Trim());
+            cmd.Parameters.AddWithValue("$n", name);
+            cmd.Parameters.AddWithValue("$d", desc);
             cmd.Parameters.AddWithValue("$m", (double)(rule.Multiplier == 0 ? 1 : rule.Multiplier));
             cmd.Parameters.AddWithValue("$o", rule.SortOrder);
             cmd.Parameters.AddWithValue("$a", rule.IsActive ? 1 : 0);
@@ -1321,8 +1529,8 @@ public sealed partial class FinLocalDatabase
                 WHERE id = $id
                 """;
             cmd.Parameters.AddWithValue("$id", id);
-            cmd.Parameters.AddWithValue("$n", rule.Name.Trim());
-            cmd.Parameters.AddWithValue("$d", rule.Description.Trim());
+            cmd.Parameters.AddWithValue("$n", name);
+            cmd.Parameters.AddWithValue("$d", desc);
             cmd.Parameters.AddWithValue("$m", (double)(rule.Multiplier == 0 ? 1 : rule.Multiplier));
             cmd.Parameters.AddWithValue("$o", rule.SortOrder);
             cmd.Parameters.AddWithValue("$a", rule.IsActive ? 1 : 0);
@@ -1345,7 +1553,7 @@ public sealed partial class FinLocalDatabase
             pR.Value = id;
             ins.Prepare();
 
-            foreach (var item in rule.Items.DistinctBy(i => i.CategoryId))
+            foreach (var item in items.DistinctBy(i => i.CategoryId))
             {
                 pC.Value = item.CategoryId;
                 pS.Value = item.Sign >= 0 ? 1 : -1;
@@ -1354,7 +1562,7 @@ public sealed partial class FinLocalDatabase
         }
 
         tx.Commit();
-        return rule with { Id = id };
+        return rule with { Id = id, Name = name, Description = desc };
     }
 
     public void DeleteTransferRule(long id)
@@ -1392,7 +1600,16 @@ public sealed partial class FinLocalDatabase
 
     public InstallmentPlanRecord CreateInstallmentPlan(InstallmentPlanRecord plan)
     {
+        var cleanName = SanitizeText(plan.Name, 160);
+        if (string.IsNullOrWhiteSpace(cleanName))
+            throw new InvalidOperationException("Donnez un nom à l'achat en plusieurs fois.");
+        if (plan.CategoryId <= 0)
+            throw new InvalidOperationException("Choisissez une catégorie valide.");
+        if (plan.MonthlyAmount <= 0)
+            throw new InvalidOperationException("La mensualité doit être supérieure à zéro.");
+
         var totalMonths = Math.Clamp(plan.TotalMonths, 1, 120);
+        var startYear = Math.Clamp(plan.StartYear, MinYear, MaxYear);
         var startMonth = Math.Clamp(plan.StartMonth, 1, 12);
 
         using var conn = Open();
@@ -1407,18 +1624,18 @@ public sealed partial class FinLocalDatabase
                 VALUES($n, $c, $a, $sy, $sm, $tm, $nt);
                 SELECT last_insert_rowid();
                 """;
-            cmd.Parameters.AddWithValue("$n", plan.Name.Trim());
+            cmd.Parameters.AddWithValue("$n", cleanName);
             cmd.Parameters.AddWithValue("$c", plan.CategoryId);
             cmd.Parameters.AddWithValue("$a", ToCents(plan.MonthlyAmount));
-            cmd.Parameters.AddWithValue("$sy", plan.StartYear);
+            cmd.Parameters.AddWithValue("$sy", startYear);
             cmd.Parameters.AddWithValue("$sm", startMonth);
             cmd.Parameters.AddWithValue("$tm", totalMonths);
-            cmd.Parameters.AddWithValue("$nt", plan.Note.Trim());
+            cmd.Parameters.AddWithValue("$nt", SanitizeText(plan.Note, 300));
             id = Convert.ToInt64(cmd.ExecuteScalar());
         }
 
         // Materialize each monthly installment as a linked transaction (single prepared command)
-        var cur = new DateOnly(Math.Clamp(plan.StartYear, MinYear, MaxYear), startMonth, 1);
+        var cur = new DateOnly(startYear, startMonth, 1);
         using (var ins = conn.CreateCommand())
         {
             ins.Transaction = tx;
@@ -1438,7 +1655,6 @@ public sealed partial class FinLocalDatabase
             pIp.Value = id;
             ins.Prepare();
 
-            var cleanName = SanitizeText(plan.Name, 160);
             for (var i = 0; i < totalMonths; i++)
             {
                 pD.Value = cur.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -1451,7 +1667,7 @@ public sealed partial class FinLocalDatabase
         }
 
         tx.Commit();
-        return plan with { Id = id, StartMonth = startMonth, TotalMonths = totalMonths };
+        return plan with { Id = id, Name = cleanName, StartYear = startYear, StartMonth = startMonth, TotalMonths = totalMonths };
     }
 
     public void DeleteInstallmentPlan(long id)
@@ -1504,11 +1720,11 @@ public sealed partial class FinLocalDatabase
             }
         }
 
-        // 2. Active transfer rules + items
+        // 2. All transfer rules + items (conserve les règles en pause pour permettre leur réactivation dans l'UI)
         var rules = new List<TransferRuleRecord>();
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "SELECT id, name, description, multiplier, sort_order, is_active FROM transfer_rules WHERE is_active = 1 ORDER BY sort_order, id";
+            cmd.CommandText = "SELECT id, name, description, multiplier, sort_order, is_active FROM transfer_rules ORDER BY sort_order, id";
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
@@ -1518,7 +1734,7 @@ public sealed partial class FinLocalDatabase
                     Description: r.GetString(2),
                     Multiplier: Convert.ToDecimal(r.GetDouble(3)),
                     SortOrder: r.GetInt32(4),
-                    IsActive: true,
+                    IsActive: r.GetInt32(5) != 0,
                     Items: new List<TransferRuleItem>()));
             }
         }

@@ -16,6 +16,7 @@ import type {
   AccountRecord,
   AppSettings,
   BootstrapPayload,
+  CategoryRecord,
   OllamaStatus,
   RecurringItem,
   SavingsGoal,
@@ -69,9 +70,12 @@ export function App() {
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
   const [recurring, setRecurring] = useState<RecurringItem[]>([]);
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
+  const [allCategories, setAllCategories] = useState<CategoryRecord[]>([]);
   const [tourOpen, setTourOpen] = useState(false);
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const [privacy, setPrivacy] = useState(false);
+  const privacyRef = useRef(false);
+  privacyRef.current = privacy;
   const [globalDrag, setGlobalDrag] = useState(false);
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const dragDepth = useRef(0);
@@ -220,6 +224,17 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [hydrateFromBootstrap, checkUpdates]);
 
+  useEffect(() => {
+    if (!snapshot) return;
+    let alive = true;
+    callHost<CategoryRecord[]>('categories.all')
+      .then((list) => alive && setAllCategories(list ?? snapshot.categories))
+      .catch(() => alive && setAllCategories(snapshot.categories));
+    return () => {
+      alive = false;
+    };
+  }, [snapshot]);
+
   const lockVault = useCallback(async () => {
     if (!vault.isEncrypted) return;
     try {
@@ -227,6 +242,13 @@ export function App() {
       setVault(status);
       setSettings(null);
       setSnapshot(null);
+      setGoals([]);
+      setRecurring([]);
+      setAccounts([]);
+      setAllCategories([]);
+      setQuickAdd(null);
+      setDroppedFile(null);
+      setConfirmState(null);
       setBoot((b) => (b ? { ...b, locked: true, vault: status } : b));
     } catch {}
   }, [vault.isEncrypted]);
@@ -265,6 +287,7 @@ export function App() {
       } catch (err) {
         setSettings(cur);
         applyTheme(cur.theme);
+        setPrivacy(Boolean(cur.privacyMode));
         toast(err instanceof Error ? err.message : 'Enregistrement impossible', { kind: 'error' });
       }
     },
@@ -272,11 +295,9 @@ export function App() {
   );
 
   const togglePrivacy = useCallback(() => {
-    setPrivacy((p) => {
-      const next = !p;
-      saveSettings({ privacyMode: next });
-      return next;
-    });
+    const next = !privacyRef.current;
+    setPrivacy(next);
+    saveSettings({ privacyMode: next });
   }, [saveSettings]);
 
   const changeYear = useCallback(
@@ -306,13 +327,13 @@ export function App() {
   useEffect(() => {
     const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
     const onEnter = (e: DragEvent) => {
-      if (!settingsRef.current?.onboarded || !hasFiles(e)) return;
+      if (!settingsRef.current?.onboarded || !hasFiles(e) || anyModalOpen()) return;
       e.preventDefault();
       dragDepth.current++;
       setGlobalDrag(true);
     };
     const onOver = (e: DragEvent) => {
-      if (!hasFiles(e)) return;
+      if (!hasFiles(e) || anyModalOpen()) return;
       e.preventDefault();
     };
     const onLeave = (e: DragEvent) => {
@@ -325,7 +346,7 @@ export function App() {
       e.preventDefault();
       dragDepth.current = 0;
       setGlobalDrag(false);
-      if (!settingsRef.current?.onboarded) return;
+      if (!settingsRef.current?.onboarded || anyModalOpen()) return;
       const file = e.dataTransfer?.files?.[0];
       if (!file) return;
       if (/\.(csv|ofx|qfx|qif|txt)$/i.test(file.name)) {
@@ -353,7 +374,10 @@ export function App() {
       if (!settingsRef.current?.onboarded) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setQuickAdd((v) => (v ? null : {}));
+        setQuickAdd((v) => {
+          if (v) return null;
+          return anyModalOpen() ? null : {};
+        });
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'h') {
@@ -392,6 +416,7 @@ export function App() {
       boot,
       settings,
       snapshot,
+      allCategories: allCategories.length ? allCategories : snapshot.categories,
       currency: normalizeCurrency(settings.currency),
       year: snapshot.year,
       month,
@@ -403,6 +428,7 @@ export function App() {
         setSettings(s);
         setSnapshot(snap);
         applyTheme(s.theme);
+        setPrivacy(Boolean(s.privacyMode));
         setMonth(pickSmartMonth(snap));
         refreshGoals();
         refreshRecurring();
@@ -434,7 +460,7 @@ export function App() {
       run,
     };
   }, [
-    boot, settings, snapshot, month, changeYear, saveSettings, navigate, navState, toast, confirm,
+    boot, settings, snapshot, allCategories, month, changeYear, saveSettings, navigate, navState, toast, confirm,
     ollama, refreshOllama, updateInfo, checkUpdates, run, goals, recurring, accounts, vault, privacy,
     refreshGoals, refreshRecurring, refreshAccounts, refreshVault, lockVault, togglePrivacy, startTour,
   ]);
@@ -444,7 +470,7 @@ export function App() {
     return snapshot.rows.filter((r) => {
       if (r.category.section === 'income' || r.category.monthlyBudget <= 0) return false;
       const cell = r.months[month - 1];
-      const cap = r.category.monthlyBudget + (r.category.rolloverEnabled ? cell.rolloverCarry ?? 0 : 0);
+      const cap = Math.max(1, r.category.monthlyBudget + (r.category.rolloverEnabled ? cell.rolloverCarry ?? 0 : 0));
       return cell.total > cap;
     }).length;
   }, [snapshot, month]);

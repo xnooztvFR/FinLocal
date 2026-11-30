@@ -22,7 +22,7 @@ public partial class MainWindow : Window
         _bridge = new BridgeController(_vault, this, ApplyNativeTheme, EmitEventToUi, PrintCurrentViewToPdfAsync);
         var initialTheme = _vault.TryGetDb()?.GetSettings().Theme ?? "light";
         var isDark = string.Equals(initialTheme, "dark", StringComparison.OrdinalIgnoreCase);
-        Background = new SolidColorBrush(isDark ? Color.FromRgb(11, 15, 20) : Color.FromRgb(245, 246, 248));
+        Background = new SolidColorBrush(isDark ? Color.FromRgb(12, 12, 20) : Color.FromRgb(244, 244, 248));
         SourceInitialized += (_, _) => ApplyNativeTheme(initialTheme);
         Loaded += OnLoaded;
     }
@@ -41,6 +41,24 @@ public partial class MainWindow : Window
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await InitializeWebViewAsync();
+        }
+        catch (Exception ex)
+        {
+            LogUnexpectedError(ex);
+            MessageBox.Show(
+                this,
+                "Impossible d'initialiser Microsoft Edge WebView2 Runtime. Vérifiez qu'il est installé sur Windows puis relancez FinLocal.\n\nDétail : " + ex.Message,
+                "FinLocal — Erreur de démarrage",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+    }
+
+    private async Task InitializeWebViewAsync()
     {
         var userDataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -165,7 +183,7 @@ public partial class MainWindow : Window
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "FinLocal", "logs");
             Directory.CreateDirectory(logDir);
-            var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex.GetType().Name}: {ex.Message}{Environment.NewLine}";
+            var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex.GetType().Name}: {ex.Message}{Environment.NewLine}{ex.StackTrace}{Environment.NewLine}";
             File.AppendAllText(Path.Combine(logDir, "finlocal.log"), line);
         }
         catch { }
@@ -189,7 +207,7 @@ public partial class MainWindow : Window
         Dispatcher.InvokeAsync(() =>
         {
             var isDark = string.Equals(theme, "dark", StringComparison.OrdinalIgnoreCase);
-            Background = new SolidColorBrush(isDark ? Color.FromRgb(12, 17, 23) : Color.FromRgb(246, 247, 249));
+            Background = new SolidColorBrush(isDark ? Color.FromRgb(12, 12, 20) : Color.FromRgb(244, 244, 248));
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != IntPtr.Zero)
             {

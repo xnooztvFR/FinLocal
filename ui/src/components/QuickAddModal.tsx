@@ -70,6 +70,7 @@ export function QuickAddModal({ prefill, onClose }: { prefill: QuickAddPrefill; 
   const [trDate, setTrDate] = useState(todayIso());
   const [trLabel, setTrLabel] = useState('Virement interne');
 
+  const modalRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
 
@@ -130,8 +131,29 @@ export function QuickAddModal({ prefill, onClose }: { prefill: QuickAddPrefill; 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('.sel-pop')) return;
         e.preventDefault();
         onClose();
+        return;
+      }
+      if (e.key === 'Tab' && modalRef.current) {
+        const focusables = [
+          ...modalRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          ),
+        ].filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -312,7 +334,7 @@ export function QuickAddModal({ prefill, onClose }: { prefill: QuickAddPrefill; 
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Ajouter ou lancer une commande" style={{ width: 620 }}>
+      <div ref={modalRef} className="modal" role="dialog" aria-modal="true" aria-label="Ajouter ou lancer une commande" style={{ width: 620 }}>
         {/* Barre d'onglets ultra rapide */}
         <div className="qa-tabs">
           <button
@@ -567,7 +589,7 @@ export function QuickAddModal({ prefill, onClose }: { prefill: QuickAddPrefill; 
                   </div>
                   <div className="progress" style={{ display: 'flex' }}>
                     <span style={{ width: `${pct}%`, borderRadius: 0, background: 'var(--accent)' }} />
-                    <span style={{ width: `${pctAfter}%`, borderRadius: 0, background: impact.after > impact.cap ? 'var(--neg)' : 'var(--lilac-bar)' }} />
+                    <span style={{ width: `${pctAfter}%`, borderRadius: 0, background: impact.after > impact.cap ? 'var(--neg)' : 'var(--sec-variable)' }} />
                   </div>
                 </div>
               )}
@@ -580,7 +602,7 @@ export function QuickAddModal({ prefill, onClose }: { prefill: QuickAddPrefill; 
                 ) : parsed ? (
                   parsed.usedAi ? (
                     <>
-                      <Sparkles size={13} color="var(--lilac)" /> Compris par l’IA locale
+                      <Sparkles size={13} color="var(--sec-variable)" /> Compris par l’IA locale
                     </>
                   ) : (
                     <>

@@ -52,11 +52,11 @@ export function OnboardingModal() {
         border: 0,
         borderRadius: 14,
         textAlign: 'left',
-        background: primary ? 'var(--accent-wash)' : 'var(--sunk)',
+        background: primary ? 'var(--accent-soft)' : 'var(--panel-2)',
         boxShadow: primary ? 'inset 0 0 0 1.5px var(--accent)' : 'none',
       }}
     >
-      <span className="avatar tone-fixed" style={{ width: 40, height: 40, background: 'var(--surface)' }}>{icon}</span>
+      <span className="avatar tone-fixed" style={{ width: 40, height: 40, background: 'var(--panel)' }}>{icon}</span>
       <span className="grow">
         <span style={{ display: 'block', fontSize: 15, fontWeight: 600 }}>{title}</span>
         <span className="muted" style={{ display: 'block', fontSize: 13 }}>{text}</span>

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using FinLocal.Core;
 using Microsoft.Data.Sqlite;
@@ -178,14 +179,41 @@ public sealed class VaultService
         ref bool pfSave,
         uint dwFlags);
 
+    [DllImport("credui.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredUnPackAuthenticationBufferW(
+        uint dwFlags,
+        IntPtr pAuthBuffer,
+        uint cbAuthBuffer,
+        StringBuilder pszUserName,
+        ref uint pcchMaxUserName,
+        StringBuilder pszDomainName,
+        ref uint pcchMaxDomainName,
+        StringBuilder pszPassword,
+        ref uint pcchMaxPassword);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool LogonUserW(
+        string lpszUsername,
+        string? lpszDomain,
+        string lpszPassword,
+        int dwLogonType,
+        int dwLogonProvider,
+        out IntPtr phToken);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
     [DllImport("ole32.dll")]
     private static extern void CoTaskMemFree(IntPtr pv);
 
-    private const uint CREDUIWIN_GENERIC = 0x1;
     private const uint CREDUIWIN_ENUMERATE_CURRENT_USER = 0x200;
+    private const int LOGON32_LOGON_INTERACTIVE = 2;
+    private const int LOGON32_LOGON_NETWORK = 3;
+    private const int LOGON32_PROVIDER_DEFAULT = 0;
 
     private static bool PromptWindowsCredentials(IntPtr hwnd, string caption, string message)
     {
+        IntPtr outBuf = IntPtr.Zero;
         try
         {
             var info = new CREDUI_INFO
@@ -199,14 +227,58 @@ public sealed class VaultService
             bool save = false;
             var res = CredUIPromptForWindowsCredentialsW(
                 ref info, 0, ref authPackage, IntPtr.Zero, 0,
-                out var outBuf, out _, ref save,
-                CREDUIWIN_GENERIC | CREDUIWIN_ENUMERATE_CURRENT_USER);
-            if (outBuf != IntPtr.Zero) CoTaskMemFree(outBuf);
-            return res == 0;
+                out outBuf, out var outBufSize, ref save,
+                CREDUIWIN_ENUMERATE_CURRENT_USER);
+            if (res != 0 || outBuf == IntPtr.Zero || outBufSize == 0)
+                return false;
+
+            // Vérifier réellement les identifiants saisis auprès de Windows (LogonUserW + correspondance SID de la session courante)
+            uint userLen = 256, domLen = 256, pwdLen = 256;
+            var userSb = new StringBuilder((int)userLen);
+            var domSb = new StringBuilder((int)domLen);
+            var pwdSb = new StringBuilder((int)pwdLen);
+
+            if (!CredUnPackAuthenticationBufferW(0, outBuf, outBufSize, userSb, ref userLen, domSb, ref domLen, pwdSb, ref pwdLen))
+                return false;
+
+            var user = userSb.ToString();
+            var domain = domSb.ToString();
+            var password = pwdSb.ToString();
+            if (string.IsNullOrEmpty(user))
+                return false;
+
+            // Extraire domaine\utilisateur si combiné dans user
+            if (string.IsNullOrEmpty(domain) && user.Contains('\\'))
+            {
+                var parts = user.Split('\\', 2);
+                domain = parts[0];
+                user = parts[1];
+            }
+
+            IntPtr token = IntPtr.Zero;
+            try
+            {
+                var ok = LogonUserW(user, string.IsNullOrEmpty(domain) ? "." : domain, password, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, out token)
+                      || LogonUserW(user, string.IsNullOrEmpty(domain) ? null : domain, password, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, out token);
+                if (!ok || token == IntPtr.Zero)
+                    return false;
+
+                using var current = WindowsIdentity.GetCurrent();
+                using var verified = new WindowsIdentity(token);
+                return current.User is not null && verified.User is not null && current.User.Equals(verified.User);
+            }
+            finally
+            {
+                if (token != IntPtr.Zero) CloseHandle(token);
+            }
         }
         catch
         {
             return false;
+        }
+        finally
+        {
+            if (outBuf != IntPtr.Zero) CoTaskMemFree(outBuf);
         }
     }
 }

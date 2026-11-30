@@ -17,10 +17,10 @@ const SUGGESTIONS = [
 const TOOL_LABELS: Record<string, string> = {
   search_transactions: 'Recherche opérations',
   compare_years: 'Comparaison annuelle',
-  get_goals: 'Objectifs d’épargne',
-  list_recurring: 'Récurrences',
-  get_accounts: 'Comptes & patrimoine',
+  get_goals_and_recurring: 'Objectifs & récurrences',
+  get_accounts_and_net_worth: 'Comptes & patrimoine',
   get_subscriptions: 'Radar abonnements',
+  get_tags_summary: 'Synthèse #tags',
 };
 
 interface Insight {
@@ -87,14 +87,12 @@ export function AnalysisPage() {
       });
     }
 
+    const capOf = (r: (typeof snapshot.rows)[number]) =>
+      Math.max(1, r.category.monthlyBudget + (r.category.rolloverEnabled ? r.months[month - 1].rolloverCarry ?? 0 : 0));
+
     const over = snapshot.rows
-      .filter((r) => {
-        if (r.category.section === 'income' || r.category.monthlyBudget <= 0) return false;
-        const c = r.months[month - 1];
-        const cap = r.category.monthlyBudget + (r.category.rolloverEnabled ? c.rolloverCarry ?? 0 : 0);
-        return c.total > cap;
-      })
-      .sort((a, b) => b.months[month - 1].total - b.category.monthlyBudget - (a.months[month - 1].total - a.category.monthlyBudget));
+      .filter((r) => r.category.section !== 'income' && r.category.monthlyBudget > 0 && r.months[month - 1].total > capOf(r))
+      .sort((a, b) => b.months[month - 1].total - capOf(b) - (a.months[month - 1].total - capOf(a)));
     if (over.length) {
       const top = over[0];
       out.push({
@@ -105,7 +103,7 @@ export function AnalysisPage() {
         text:
           over
             .slice(0, 3)
-            .map((r) => `${r.category.name} de ${formatMoney(r.months[month - 1].total - r.category.monthlyBudget, currency)}`)
+            .map((r) => `${r.category.name} de ${formatMoney(r.months[month - 1].total - capOf(r), currency)}`)
             .join(', ') + '.',
         action: { label: 'Voir les opérations', run: () => navigate('operations', { categoryId: top.category.id }) },
       });
@@ -181,7 +179,7 @@ export function AnalysisPage() {
         </button>
         <button role="tab" aria-selected={tab === 'ai'} onClick={() => setTab('ai')}>
           <Sparkles size={13} /> Assistant IA
-          {aiReady && <span className="tab-count" style={{ background: 'var(--pos-soft)', color: 'var(--pos)' }}>Prêt</span>}
+          {aiReady && <span className="tab-count">Prêt</span>}
         </button>
       </div>
 
@@ -273,8 +271,8 @@ export function AnalysisPage() {
         )
       )}
 
-      {tab === 'ai' && (
-        <section className="card no-print" style={{ display: 'flex', flexDirection: 'column', minHeight: 540 }}>
+      {/* Garde <Chat /> monté (caché hors onglet) pour ne pas perdre la conversation en changeant d'onglet */}
+      <section className="card no-print" style={{ display: tab === 'ai' ? 'flex' : 'none', flexDirection: 'column', minHeight: 540 }}>
           <div className="card-head">
             <h2 className="card-title">Assistant local Ollama v2</h2>
             {aiReady && <span className="pill pill-neutral" style={{ fontSize: 12 }}><Sparkles size={12} /> {ollama!.selectedModel}</span>}
@@ -307,7 +305,6 @@ export function AnalysisPage() {
             </div>
           )}
         </section>
-      )}
     </div>
   );
 }
@@ -330,7 +327,7 @@ function SankeySection({ year, currency }: { year: number; currency: string }) {
     [snapshot.rows]
   );
 
-  if (inc <= 0 && fix + vari <= 0) return null;
+  if (inc <= 0) return null;
 
   const H = 260;
   const W = 880;
@@ -412,13 +409,20 @@ function SankeySection({ year, currency }: { year: number; currency: string }) {
           {/* Liens Masses -> Top Catégories */}
           {rightNodes.map((rn) => {
             const parentKey = rn.section === 'fixed' ? 'fixed' : 'variable';
-            const py = midCursor.get(parentKey) ?? padY;
-            midCursor.set(parentKey, py + rn.h * 0.7);
+            const parent = midPositions.find((m) => m.id === parentKey);
+            const rawPy = midCursor.get(parentKey) ?? padY;
+            const maxPy = parent ? parent.y + Math.max(0, parent.h - Math.max(4, rn.h * 0.75)) : rawPy;
+            const py = Math.min(rawPy, maxPy);
+            midCursor.set(parentKey, rawPy + rn.h * 0.7);
+            const shortLabel = rn.label.length > 20 ? rn.label.slice(0, 19) + '…' : rn.label;
             return (
               <g key={rn.id}>
                 <path d={curve(356, py, 640, rn.y, rn.h * 0.75)} fill={rn.color} opacity="0.2" />
                 <rect x={640} y={rn.y} width={14} height={rn.h} rx={3} fill={rn.color} />
-                <text x={662} y={rn.y + Math.min(14, rn.h)} fontSize="12" fontWeight="600" fill="var(--ink)">{rn.label}</text>
+                <text x={662} y={rn.y + Math.min(14, rn.h)} fontSize="12" fontWeight="600" fill="var(--ink)">
+                  <title>{rn.label}</title>
+                  {shortLabel}
+                </text>
                 <text x={868} y={rn.y + Math.min(14, rn.h)} textAnchor="end" fontSize="11.5" fill="var(--ink-2)" className="num">
                   {formatMoney(rn.val, currency, { decimals: 'none' })}
                 </text>

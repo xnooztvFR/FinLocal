@@ -153,7 +153,8 @@ public static partial class NaturalLanguageParser
         double score2 = 0;
         if (rules is { Count: > 0 })
         {
-            var matched = FinLocalDatabase.MatchRule(label, explicitIncome, rules);
+            var matched = FinLocalDatabase.MatchRule(label, explicitIncome, rules)
+                          ?? (!explicitIncome ? FinLocalDatabase.MatchRule(label, true, rules) : null);
             if (matched is not null)
             {
                 cat = categories.FirstOrDefault(c => c.Id == matched.CategoryId);

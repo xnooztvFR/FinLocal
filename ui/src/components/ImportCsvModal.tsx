@@ -121,7 +121,14 @@ export function ImportCsvModal({ onClose, initialFile }: { onClose: () => void; 
     }
     setBusy(true);
     try {
-      const content = await file.text();
+      // Décodage UTF-8 strict puis fallback Windows-1252 (CSV bancaires français)
+      const buf = await file.arrayBuffer();
+      let content: string;
+      try {
+        content = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+      } catch {
+        content = new TextDecoder('windows-1252').decode(buf);
+      }
       const res = await run(
         () => callHost<PreviewResponse>('csv.previewDrop', { fileName: file.name, content }),
         'Lecture du fichier'
@@ -267,11 +274,16 @@ export function ImportCsvModal({ onClose, initialFile }: { onClose: () => void; 
           style={{ padding: '40px 20px' }}
           onDragOver={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             setDragActive(true);
           }}
-          onDragLeave={() => setDragActive(false)}
+          onDragLeave={(e) => {
+            e.stopPropagation();
+            setDragActive(false);
+          }}
           onDrop={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             setDragActive(false);
             const file = e.dataTransfer.files?.[0];
             if (file) handleDroppedFile(file);

@@ -56,7 +56,13 @@ public sealed class BridgeController
             "vault.status" => await Task.Run(_vault.GetStatus),
             "vault.unlock" => await Task.Run(() => UnlockVault(p)),
             "vault.unlockHello" => await UnlockVaultHelloAsync(),
-            "vault.lock" => await Task.Run(() => { _vault.Lock(); return _vault.GetStatus(); }),
+            "vault.lock" => await Task.Run(() =>
+            {
+                _lastImportedRawText = null;
+                _lastImportedFileName = null;
+                _vault.Lock();
+                return _vault.GetStatus();
+            }),
             "vault.enable" => await Task.Run(() => EnableVault(p)),
             "vault.changePassword" => await Task.Run(() => ChangeVaultPassword(p)),
             "vault.disable" => await Task.Run(() => DisableVault(p)),
@@ -107,7 +113,7 @@ public sealed class BridgeController
             "transactions.batchUpdate" => await Task.Run(() => BatchUpdateTransactions(p)),
             "transactions.batchDelete" => await Task.Run(() => BatchDeleteTransactions(p)),
             "transactions.setSplits" => await Task.Run(() => SetTransactionSplits(p)),
-            "tags.summary" => await Task.Run(() => Db.GetTagsSummary(p.TryGetProperty("year", out var ty) && ty.TryGetInt32(out var yv) ? yv : null)),
+            "tags.summary" => await Task.Run(() => Db.GetTagsSummary(p.ValueKind == JsonValueKind.Object && p.TryGetProperty("year", out var ty) && ty.ValueKind == JsonValueKind.Number && ty.TryGetInt32(out var yv) ? yv : null)),
             "attachments.list" => await Task.Run(() => Db.GetAttachments(p.GetProperty("transactionId").GetInt64())),
             "attachments.pickAndAdd" => await PickAndAddAttachmentAsync(p),
             "attachments.open" => await Task.Run(() => OpenAttachment(p)),
@@ -260,8 +266,9 @@ public sealed class BridgeController
     {
         var s = p.Deserialize<AppSettings>(JsonOpts) ?? Db.GetSettings();
         Db.SaveSettings(s);
-        _onThemeChanged(s.Theme);
-        return s;
+        var saved = Db.GetSettings();
+        _onThemeChanged(saved.Theme);
+        return saved;
     }
 
     private object SetCell(JsonElement p)
@@ -367,7 +374,7 @@ public sealed class BridgeController
     private object GetForecast(JsonElement p)
     {
         var days = GetInt(p, "days", 30);
-        var threshold = p.TryGetProperty("threshold", out var t) && t.TryGetDecimal(out var td) ? td : 200m;
+        var threshold = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("threshold", out var t) && t.ValueKind == JsonValueKind.Number && t.TryGetDecimal(out var td) ? td : 200m;
         return CashflowForecastService.ComputeForecast(Db, days, threshold);
     }
 
@@ -716,9 +723,11 @@ public sealed class BridgeController
         var ext = Path.GetExtension(path).ToLowerInvariant();
         var rawText = await Task.Run(() =>
         {
-            var bytes = File.ReadAllBytes(path);
-            if (bytes.Length > BankCsvImportService.MaxCsvFileBytes)
+            var info = new FileInfo(path);
+            if (!info.Exists) throw new FileNotFoundException("Fichier introuvable.", path);
+            if (info.Length > BankCsvImportService.MaxCsvFileBytes)
                 throw new InvalidOperationException("Le fichier dépasse la taille maximale autorisée (25 Mo).");
+            var bytes = File.ReadAllBytes(path);
             try { return new UTF8Encoding(false, true).GetString(bytes); }
             catch { return Encoding.Latin1.GetString(bytes); }
         });
@@ -852,23 +861,36 @@ public sealed class BridgeController
             return NaturalLanguageParser.ParseOffline(text, cats, rules: rules);
 
         CancellationTokenSource cts;
+        CancellationToken token;
         lock (_quickParseLock)
         {
-            _quickParseCts?.Cancel();
-            _quickParseCts?.Dispose();
-            _quickParseCts = new CancellationTokenSource();
-            cts = _quickParseCts;
+            try { _quickParseCts?.Cancel(); } catch { }
+            cts = new CancellationTokenSource();
+            _quickParseCts = cts;
+            token = cts.Token;
         }
 
-        var status = await _ollama.GetStatusAsync(settings.OllamaUrl, settings.OllamaModel, forceRefresh: false, ct: cts.Token);
-        if (status.Available && status.InstalledModels.Count > 0)
+        try
         {
-            var offline = NaturalLanguageParser.ParseOffline(text, cats, rules: rules);
-            var aiRes = await _ollama.ParseQuickEntryWithAiAsync(status.Url, status.SelectedModel, text, cats, cts.Token);
-            return aiRes with { Tags = offline.Tags };
-        }
+            var status = await _ollama.GetStatusAsync(settings.OllamaUrl, settings.OllamaModel, forceRefresh: false, ct: token);
+            if (status.Available && status.InstalledModels.Count > 0)
+            {
+                var offline = NaturalLanguageParser.ParseOffline(text, cats, rules: rules);
+                var aiRes = await _ollama.ParseQuickEntryWithAiAsync(status.Url, status.SelectedModel, text, cats, token);
+                return aiRes with { Tags = offline.Tags };
+            }
 
-        return NaturalLanguageParser.ParseOffline(text, cats, rules: rules);
+            return NaturalLanguageParser.ParseOffline(text, cats, rules: rules);
+        }
+        finally
+        {
+            lock (_quickParseLock)
+            {
+                if (ReferenceEquals(_quickParseCts, cts))
+                    _quickParseCts = null;
+            }
+            cts.Dispose();
+        }
     }
 
     private async Task<object> ChatAsync(JsonElement p)
@@ -997,7 +1019,7 @@ public sealed class BridgeController
     }
 
     private static int GetInt(JsonElement p, string prop, int fallback) =>
-        p.ValueKind == JsonValueKind.Object && p.TryGetProperty(prop, out var el) && el.TryGetInt32(out var v) ? v : fallback;
+        p.ValueKind == JsonValueKind.Object && p.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var v) ? v : fallback;
 
     private sealed record CsvCommitItem(string Date, string Label, decimal Amount, long CategoryId, string? ExternalHash, string? Tag = null);
 }

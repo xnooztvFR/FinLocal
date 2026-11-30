@@ -81,7 +81,7 @@ const AnimatedBalance = memo(function AnimatedBalance({ amount, currency, negati
 });
 
 export function DashboardPage() {
-  const { snapshot, settings, saveSettings, month, year, currency, navigate, openQuickAdd, goals, recurring } = useApp();
+  const { snapshot, allCategories, accounts, settings, saveSettings, month, year, currency, navigate, openQuickAdd, goals, recurring } = useApp();
   const [list, setList] = useState<TransactionRecord[]>([]);
   const [habit, setHabit] = useState<number[] | null>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -101,7 +101,7 @@ export function DashboardPage() {
     return () => {
       alive = false;
     };
-  }, [snapshot, recurring, forecastDays, forecastThreshold]);
+  }, [snapshot, recurring, accounts, forecastDays, forecastThreshold]);
 
   useEffect(() => {
     let alive = true;
@@ -122,9 +122,10 @@ export function DashboardPage() {
     };
   }, [snapshot, year, month]);
 
-  const catById = useMemo(() => new Map(snapshot.categories.map((c) => [c.id, c])), [snapshot.categories]);
+  const catById = useMemo(() => new Map(allCategories.map((c) => [c.id, c])), [allCategories]);
   const sectionOf = (t: TransactionRecord) => catById.get(t.categoryId)?.section;
   const isExpense = (t: TransactionRecord) => {
+    if (t.isInternalTransfer || t.linkedTransactionId) return false;
     const s = sectionOf(t);
     return s === 'fixed' || s === 'variable';
   };
@@ -184,7 +185,7 @@ export function DashboardPage() {
   const delta = prevM && hasData && (prevM.totalIncome || prevM.totalFixed || prevM.totalVariable) ? m.netSavings - prevM.netSavings : null;
   const negative = m.netSavings < 0;
 
-  const variableDated = list.filter((t) => !t.isMonthlyBase && sectionOf(t) === 'variable');
+  const variableDated = list.filter((t) => !t.isMonthlyBase && !t.isInternalTransfer && !t.linkedTransactionId && sectionOf(t) === 'variable');
   const varTotal = variableDated.reduce((s, t) => s + t.amount, 0);
   const daysWithout =
     elapsed > 0 && variableDated.length > 0

@@ -81,8 +81,9 @@ public static partial class BudgetExcelService
             warnings.Add("Colonnes de mois déduites par défaut (B à M).");
         }
 
+        // Remplace uniquement les montants de l'année importée (préserve comptes, autres années, objectifs, récurrences et pièces jointes)
         if (replaceExistingData)
-            db.ClearAllBudgetData();
+            db.ClearYearTransactions(year);
 
         var existingCats = db.GetCategories(includeArchived: true);
         var rowToCategory = new Dictionary<int, CategoryRecord>();
@@ -296,7 +297,7 @@ public static partial class BudgetExcelService
     {
         var snap = db.GetYearSnapshot(year);
         var txs = db.GetTransactions(year);
-        var catNames = snap.Categories.ToDictionary(c => c.Id, c => c.Name);
+        var catNames = db.GetAllCategories().ToDictionary(c => c.Id, c => c.Name);
         var moneyFmt = $"#,##0.00 \"{currency.Replace("\"", "")}\"";
 
         using var wb = new XLWorkbook();
@@ -403,10 +404,27 @@ public static partial class BudgetExcelService
         ws.Range(row, 1, row, 14).Style.Font.Bold = true;
         row++;
 
-        // TRANSFER RULES
-        foreach (var tr in snap.TransferRules)
+        // TRANSFER RULES : réserver les lignes ici puis écrire les formules après Variable afin d'inclure aussi les catégories Variables
+        var activeTransferRules = snap.TransferRules.Where(tr => tr.Rule.IsActive).ToList();
+        var reservedTransferRows = new List<(int Row, TransferRuleYearRow Tr)>();
+        foreach (var tr in activeTransferRules)
         {
-            ws.Cell(row, 1).Value = SanitizeExcelText(tr.Rule.Name);
+            reservedTransferRows.Add((row, tr));
+            row++;
+        }
+
+        row++;
+
+        // DÉPENSES VARIABLES
+        WriteHeaderRow("DÉPENSES VARIABLES", "#0F172A", "#FFFFFF");
+        var varStart = WriteSectionRows(CategorySection.Variable);
+        var varTotalRow = WriteTotalRow("TOTAL DÉPENSES VARIABLES", varStart, row - 1, "#FFF1F2", "#9F1239");
+        row++;
+
+        // Remplir les formules des règles de virement maintenant que toutes les sections (Income, Fixed, Variable) sont dans catRowMap
+        foreach (var (ruleRow, tr) in reservedTransferRows)
+        {
+            ws.Cell(ruleRow, 1).Value = SanitizeExcelText(tr.Rule.Name);
             for (var c = 2; c <= 13; c++)
             {
                 var col = XLHelper.GetColumnLetterFromNumber(c);
@@ -420,31 +438,22 @@ public static partial class BudgetExcelService
                 if (terms.Count > 0)
                 {
                     var expr = string.Concat(terms);
-                    ws.Cell(row, c).FormulaA1 = tr.Rule.Multiplier == 1m
+                    ws.Cell(ruleRow, c).FormulaA1 = tr.Rule.Multiplier == 1m
                         ? expr
                         : $"({expr})*{tr.Rule.Multiplier.ToString(CultureInfo.InvariantCulture)}";
                 }
                 else
                 {
-                    ws.Cell(row, c).Value = 0;
+                    ws.Cell(ruleRow, c).Value = 0;
                 }
-                ws.Cell(row, c).Style.NumberFormat.Format = moneyFmt;
+                ws.Cell(ruleRow, c).Style.NumberFormat.Format = moneyFmt;
             }
-            ws.Cell(row, 14).FormulaA1 = $"SUM(B{row}:M{row})";
-            ws.Cell(row, 14).Style.NumberFormat.Format = moneyFmt;
-            ws.Range(row, 1, row, 14).Style.Fill.BackgroundColor = XLColor.FromHtml("#EEF2FF");
-            ws.Range(row, 1, row, 14).Style.Font.FontColor = XLColor.FromHtml("#3730A3");
-            ws.Range(row, 1, row, 14).Style.Font.Bold = true;
-            row++;
+            ws.Cell(ruleRow, 14).FormulaA1 = $"SUM(B{ruleRow}:M{ruleRow})";
+            ws.Cell(ruleRow, 14).Style.NumberFormat.Format = moneyFmt;
+            ws.Range(ruleRow, 1, ruleRow, 14).Style.Fill.BackgroundColor = XLColor.FromHtml("#EEF2FF");
+            ws.Range(ruleRow, 1, ruleRow, 14).Style.Font.FontColor = XLColor.FromHtml("#3730A3");
+            ws.Range(ruleRow, 1, ruleRow, 14).Style.Font.Bold = true;
         }
-
-        row++;
-
-        // DÉPENSES VARIABLES
-        WriteHeaderRow("DÉPENSES VARIABLES", "#0F172A", "#FFFFFF");
-        var varStart = WriteSectionRows(CategorySection.Variable);
-        var varTotalRow = WriteTotalRow("TOTAL DÉPENSES VARIABLES", varStart, row - 1, "#FFF1F2", "#9F1239");
-        row++;
 
         // RESTE AU TOTAL / ÉPARGNE
         ws.Cell(row, 1).Value = "RESTE AU TOTAL (ÉPARGNE / EXCEPTIONNEL)";

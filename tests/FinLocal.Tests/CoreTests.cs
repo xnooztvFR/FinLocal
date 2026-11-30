@@ -771,4 +771,97 @@ public sealed class CoreTests : IDisposable
         Assert.Contains("Ticket Fnac", toolResult);
         Assert.Contains("64", toolResult);
     }
+
+    // ==================== FinLocal v1.2.0 Regression Tests ====================
+
+    [Fact]
+    public void Bugfix_EncryptDatabaseDeletesPlaintextRekeyBackup()
+    {
+        var path = Path.Combine(_tempDir, "rekey-clean.db");
+        var db = new FinLocalDatabase(path);
+        db.SeedDefaultTemplateIfEmpty();
+
+        db.EncryptDatabase("SafePin2026!");
+        Assert.True(FinLocalDatabase.IsEncryptedFile(path));
+        Assert.False(File.Exists(path + ".before-rekey.bak"));
+        Assert.False(File.Exists(path + ".rekey.tmp"));
+    }
+
+    [Fact]
+    public void Bugfix_PausedTransferRuleRemainsVisibleInSnapshot()
+    {
+        var db = CreateDb("paused-rule.db");
+        var rent = db.UpsertCategory(new CategoryRecord(0, "Loyer", CategorySection.Fixed, "Logement", 10, 0, 0, "#4F46E5", false));
+        db.SetMonthlyCellTotal(rent.Id, 2026, 1, 900m);
+
+        var rule = db.UpsertTransferRule(new TransferRuleRecord(0, "Moitié loyer", "", 0.5m, 10, true, [new(rent.Id, 1)]));
+        db.UpsertTransferRule(rule with { IsActive = false });
+
+        var snap = db.GetYearSnapshot(2026);
+        var loaded = Assert.Single(snap.TransferRules);
+        Assert.False(loaded.Rule.IsActive);
+        Assert.Equal("Moitié loyer", loaded.Rule.Name);
+    }
+
+    [Fact]
+    public void Bugfix_ExcelImportReplacePreservesOtherYearsAccountsAndGoals()
+    {
+        var db1 = CreateDb("excel-src.db");
+        db1.SeedDefaultTemplateIfEmpty();
+        var sal = db1.GetCategories().First(c => c.Section == CategorySection.Income);
+        db1.SetMonthlyCellTotal(sal.Id, 2026, 1, 3000m);
+        var xlsx = Path.Combine(_tempDir, "b2026.xlsx");
+        BudgetExcelService.ExportBudgetExcel(db1, 2026, xlsx);
+
+        var db2 = CreateDb("excel-dst.db");
+        db2.SeedDefaultTemplateIfEmpty();
+        var sal2 = db2.GetCategories().First(c => c.Section == CategorySection.Income);
+        db2.SetMonthlyCellTotal(sal2.Id, 2025, 6, 2500m); // Année 2025 à préserver
+        db2.UpsertAccount(new AccountRecord(0, "Livret A", "savings", 4000m, "#059669", "🐷", false, 0));
+        db2.UpsertGoal(new SavingsGoalRecord(0, "Vacances", "🏖️", "#4F46E5", 1500m, 500m, null, 0));
+
+        BudgetExcelService.ImportBudgetExcel(db2, xlsx, 2026, replaceExistingData: true);
+
+        Assert.Equal(2500m, db2.GetYearSnapshot(2025).Months[5].TotalIncome);
+        Assert.Single(db2.GetAccounts());
+        Assert.Single(db2.GetGoals());
+        Assert.Equal(3000m, db2.GetYearSnapshot(2026).Months[0].TotalIncome);
+    }
+
+    [Fact]
+    public void Bugfix_DeleteParentUnlinksRefundAndSetCellRespectsSplits()
+    {
+        var db = CreateDb("unlink-splits.db");
+        db.SeedDefaultTemplateIfEmpty();
+        var cats = db.GetCategories();
+        var food = cats.First(c => c.Name.Contains("Courses"));
+        var home = cats.First(c => c.Section == CategorySection.Variable && c.Id != food.Id);
+        var income = cats.First(c => c.Section == CategorySection.Income);
+
+        var parent = db.AddTransaction(new TransactionRecord(0, "2026-04-10", 2026, 4, food.Id, 100m, "Achat", false, "Manual", null, null));
+        db.SetTransactionSplits(parent.Id, [
+            new TransactionSplitRecord(0, parent.Id, food.Id, 70m, "Alim"),
+            new TransactionSplitRecord(0, parent.Id, home.Id, 30m, "Maison")
+        ]);
+        var refund = db.AddTransaction(new TransactionRecord(0, "2026-04-11", 2026, 4, income.Id, 20m, "Remboursement", false, "Manual", null, null, LinkedTransactionId: parent.Id));
+
+        // Éditer la cellule Courses à 150 € doit tenir compte des 70 € de split et 20 € de remboursement (net 50 € -> base +100 €)
+        db.SetMonthlyCellTotal(food.Id, 2026, 4, 150m);
+        Assert.Equal(150m, db.GetYearSnapshot(2026).Rows.First(r => r.Category.Id == food.Id).Months[3].Total);
+
+        // Supprimer la dépense parente détache le remboursement pour qu'il ne disparaisse pas
+        db.DeleteTransaction(parent.Id);
+        var reloadedRefund = db.GetTransactions(2026, 4).Single(t => t.Id == refund.Id);
+        Assert.Null(reloadedRefund.LinkedTransactionId);
+    }
+
+    [Fact]
+    public void Bugfix_OllamaToolsHandleNullJsonArgumentsSafely()
+    {
+        var db = CreateDb("ollama-nulls.db");
+        db.SeedDefaultTemplateIfEmpty();
+        using var nullArgs = System.Text.Json.JsonDocument.Parse("""{"query": null, "year": null, "month": null}""");
+        var res = OllamaService.ExecuteReadOnlyTool(db, "search_transactions", nullArgs.RootElement, 2026, 5);
+        Assert.Contains("matches", res);
+    }
 }

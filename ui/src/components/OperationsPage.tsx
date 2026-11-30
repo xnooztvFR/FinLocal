@@ -45,7 +45,7 @@ type SortMode = 'date_desc' | 'amount_desc' | 'amount_asc' | 'label_asc';
 type DetailTab = 'general' | 'split' | 'receipts';
 
 export function OperationsPage() {
-  const { snapshot, accounts, refreshAccounts, year, month, currency, navState, clearNavState, run, confirm, setSnapshot, toast, navigate, openQuickAdd } = useApp();
+  const { snapshot, allCategories, accounts, refreshAccounts, year, month, currency, navState, clearNavState, run, confirm, setSnapshot, toast, navigate, openQuickAdd } = useApp();
   const [list, setList] = useState<TransactionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [scope, setScope] = useState<Scope>('month');
@@ -96,7 +96,7 @@ export function OperationsPage() {
     };
   }, [snapshot, year, month, scope]);
 
-  const catById = useMemo(() => new Map(snapshot.categories.map((c) => [c.id, c])), [snapshot.categories]);
+  const catById = useMemo(() => new Map(allCategories.map((c) => [c.id, c])), [allCategories]);
   const accById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
   const activeAccounts = useMemo(() => accounts.filter((a) => !a.isArchived), [accounts]);
 
@@ -109,7 +109,7 @@ export function OperationsPage() {
       const income = cat?.section === 'income';
       if (kind === 'income' && !income) return false;
       if (kind === 'expense' && income) return false;
-      if (catFilter && t.categoryId !== catFilter) return false;
+      if (catFilter && t.categoryId !== catFilter && !(t.splits ?? []).some((s) => s.categoryId === catFilter)) return false;
       if (accFilter && t.accountId !== accFilter) return false;
       if (tagFilter && !(t.tags ?? []).some((tg) => tg.toLowerCase() === tagFilter.toLowerCase())) return false;
       if (q) {
@@ -143,8 +143,9 @@ export function OperationsPage() {
   }, [visibleFiltered, sortMode]);
 
   const signed = useCallback((t: TransactionRecord) => (catById.get(t.categoryId)?.section === 'income' ? t.amount : -t.amount), [catById]);
-  const spent = filtered.reduce((s, t) => s + (signed(t) < 0 ? -signed(t) : 0), 0);
-  const received = filtered.reduce((s, t) => s + (signed(t) > 0 ? signed(t) : 0), 0);
+  const budgetFiltered = useMemo(() => filtered.filter((t) => !t.isInternalTransfer), [filtered]);
+  const spent = budgetFiltered.reduce((s, t) => s + (signed(t) < 0 ? -signed(t) : 0), 0);
+  const received = budgetFiltered.reduce((s, t) => s + (signed(t) > 0 ? signed(t) : 0), 0);
   const selected = list.find((t) => t.id === selectedId) ?? null;
 
   const selectableFiltered = useMemo(() => filtered.filter((t) => !t.isMonthlyBase), [filtered]);
@@ -271,8 +272,8 @@ export function OperationsPage() {
     toast(`${res.deleted} opération(s) supprimée(s).`);
   }
 
-  const keyStateRef = useRef({ filtered, selectedId, selected, remove: (_t: TransactionRecord) => {} });
-  keyStateRef.current = { filtered, selectedId, selected, remove };
+  const keyStateRef = useRef({ filtered, selectedId, selected, remove: (_t: TransactionRecord) => {}, selectTx });
+  keyStateRef.current = { filtered, selectedId, selected, remove, selectTx };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -290,13 +291,13 @@ export function OperationsPage() {
         const idx = st.filtered.findIndex((t) => t.id === st.selectedId);
         const next = e.key === 'ArrowDown' ? Math.min(st.filtered.length - 1, idx + 1) : Math.max(0, idx - 1);
         setVisibleLimit((lim) => (next + 20 > lim ? next + 80 : lim));
-        setSelectedId(st.filtered[next].id);
+        void st.selectTx(st.filtered[next].id);
         listRef.current?.querySelector(`[data-id="${st.filtered[next].id}"]`)?.scrollIntoView({ block: 'nearest' });
       } else if (e.key === 'Delete' && st.selected && !st.selected.isMonthlyBase) {
         e.preventDefault();
         st.remove(st.selected);
       } else if (e.key === 'Escape') {
-        setSelectedId(null);
+        void st.selectTx(null);
         setCheckedIds(new Set());
       }
     };
@@ -512,7 +513,7 @@ export function OperationsPage() {
               </div>
             )}
             {groups.map(([date, items]) => {
-              const sum = items.reduce((s, t) => s + signed(t), 0);
+              const sum = items.reduce((s, t) => s + (t.isInternalTransfer ? 0 : signed(t)), 0);
               return (
                 <div key={date}>
                   <div className="day-head num">
@@ -606,6 +607,9 @@ export function OperationsPage() {
               setSnapshot(snap);
               await refreshAccounts();
             }}
+            onAttachmentsCount={(txId, count) => {
+              setList((prev) => prev.map((it) => (it.id === txId ? { ...it, attachmentCount: count } : it)));
+            }}
             onDuplicated={(id) => {
               setDetailDirty(false);
               setSelectedId(id);
@@ -695,7 +699,7 @@ function MonthBreakdown({ list, scope, onPick }: { list: TransactionRecord[]; sc
               <strong style={{ fontWeight: 650 }}>{formatMoney(r.total, currency, { decimals: 'none' })}</strong>
             </div>
             <div className="progress" style={{ height: 5 }}>
-              <span style={{ width: `${(r.total / max) * 100}%`, background: r.cat.section === 'fixed' ? 'var(--accent)' : 'var(--lilac-bar)' }} />
+              <span style={{ width: `${(r.total / max) * 100}%`, background: r.cat.section === 'fixed' ? 'var(--accent)' : 'var(--sec-variable)' }} />
             </div>
           </button>
         ))}
@@ -718,6 +722,7 @@ function DetailPanel({
   onDirtyChange,
   onDelete,
   onSaved,
+  onAttachmentsCount,
   onDuplicated,
   onOpenYear,
   onClose,
@@ -730,11 +735,12 @@ function DetailPanel({
   onDirtyChange: (dirty: boolean) => void;
   onDelete: () => void;
   onSaved: (s: YearSnapshot) => void | Promise<void>;
+  onAttachmentsCount: (txId: number, count: number) => void;
   onDuplicated: (id: number) => void;
   onOpenYear: () => void;
   onClose: () => void;
 }) {
-  const { currency, year, run, toast, snapshot, accounts } = useApp();
+  const { currency, year, run, toast, snapshot, allCategories, accounts } = useApp();
   const [tab, setTab] = useState<DetailTab>('general');
   const [label, setLabel] = useState(tx.label);
   const [amount, setAmount] = useState(toEditable(tx.amount));
@@ -775,19 +781,21 @@ function DetailPanel({
 
   const parsedTags = useMemo(
     () =>
-      tagsText
-        .split(/[\s,;]+/)
-        .map((s) => s.trim().replace(/^#/, ''))
-        .filter((s) => s.length > 0),
+      [...new Set(
+        tagsText
+          .split(/[\s,;]+/)
+          .map((s) => s.trim().replace(/^#/, '').toLowerCase())
+          .filter((s) => s.length > 0)
+      )],
     [tagsText]
   );
 
   const parsed = evalSimpleAmount(amount);
-  const newCat = snapshot.categories.find((c) => c.id === categoryId);
+  const newCat = allCategories.find((c) => c.id === categoryId);
   const income = (newCat ?? cat)?.section === 'income';
-  const origTags = (tx.tags ?? []).join(',');
+  const origTags = (tx.tags ?? []).map((t) => t.toLowerCase()).join(',');
   const dirty =
-    label !== tx.label ||
+    label.trim() !== tx.label.trim() ||
     categoryId !== tx.categoryId ||
     date !== tx.date.slice(0, 10) ||
     accountId !== (tx.accountId ?? 0) ||
@@ -868,6 +876,12 @@ function DetailPanel({
       'Ventilation'
     );
     if (!snap) return;
+    if (clearAll) {
+      setSplitLines([
+        { categoryId: tx.categoryId, amount: toEditable(tx.amount), label: tx.label },
+        { categoryId: expenseCats.find((c) => c.id !== tx.categoryId)?.id ?? tx.categoryId, amount: '0', label: '' },
+      ]);
+    }
     await onSaved(snap);
     toast(clearAll ? 'Ventilation retirée.' : 'Ventilation enregistrée.');
   }
@@ -896,6 +910,7 @@ function DetailPanel({
     );
     if (res && !res.cancelled && res.attachments) {
       setAttachments(res.attachments);
+      onAttachmentsCount(tx.id, res.attachments.length);
       setWarrantyDate('');
       toast('Pièce jointe ajoutée en local.');
     }
@@ -909,6 +924,7 @@ function DetailPanel({
     const res = await run(() => callHost<AttachmentRecord[]>('attachments.delete', { id, transactionId: tx.id }), 'Suppression');
     if (res) {
       setAttachments(res);
+      onAttachmentsCount(tx.id, res.length);
       toast('Pièce jointe supprimée.');
     }
   }

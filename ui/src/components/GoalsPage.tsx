@@ -11,11 +11,11 @@ import { Modal, Segmented, Switch } from './ui';
 const WEEKDAY = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
 
 export function GoalsPage() {
-  const { goals, setGoals, recurring, refreshRecurring, snapshot, currency, run, toast, confirm, setSnapshot, year } = useApp();
+  const { goals, setGoals, recurring, refreshRecurring, allCategories, currency, run, toast, confirm, setSnapshot, year } = useApp();
   const [goalModal, setGoalModal] = useState<SavingsGoal | 'new' | null>(null);
   const [adjust, setAdjust] = useState<{ goal: SavingsGoal; sign: 1 | -1 } | null>(null);
   const [recModal, setRecModal] = useState<RecurringItem | 'new' | null>(null);
-  const catById = useMemo(() => new Map(snapshot.categories.map((c) => [c.id, c])), [snapshot.categories]);
+  const catById = useMemo(() => new Map(allCategories.map((c) => [c.id, c])), [allCategories]);
 
   const totalSaved = goals.reduce((s, g) => s + g.saved, 0);
   const monthlyIn = recurring.filter((r) => r.isActive && r.frequency === 'monthly' && catById.get(r.categoryId)?.section === 'income').reduce((s, r) => s + r.amount, 0);
@@ -189,14 +189,17 @@ function GoalModal({ initial, onClose }: { initial: SavingsGoal | null; onClose:
   const [target, setTarget] = useState(toEditable(initial?.target ?? 0));
   const [saved, setSaved] = useState(toEditable(initial?.saved ?? 0));
   const [date, setDate] = useState(initial?.targetDate ?? '');
+  const [busy, setBusy] = useState(false);
   const t = evalSimpleAmount(target);
   const s = saved.trim() === '' ? 0 : evalSimpleAmount(saved);
   const valid = name.trim() !== '' && t !== null && t > 0 && s !== null && s >= 0;
 
   async function save() {
-    if (!valid) return;
+    if (!valid || busy) return;
+    setBusy(true);
     const goal: SavingsGoal = { id: initial?.id ?? 0, name: name.trim(), icon, color, target: t!, saved: s!, targetDate: date || null, sortOrder: initial?.sortOrder ?? 0 };
     const list = await run(() => callHost<SavingsGoal[]>('goals.upsert', { goal }), 'Objectif');
+    setBusy(false);
     if (!list) return;
     setGoals(list);
     toast(initial ? 'Objectif enregistré.' : `Objectif « ${goal.name} » créé.`);
@@ -211,7 +214,7 @@ function GoalModal({ initial, onClose }: { initial: SavingsGoal | null; onClose:
         <>
           <div className="grow" />
           <button className="btn btn-ghost" onClick={onClose}>Annuler</button>
-          <button className="btn btn-primary" onClick={save} disabled={!valid}>{initial ? 'Enregistrer' : 'Créer l’objectif'}</button>
+          <button className="btn btn-primary" onClick={save} disabled={!valid || busy}>{busy ? 'Enregistrement…' : initial ? 'Enregistrer' : 'Créer l’objectif'}</button>
         </>
       }
     >
@@ -260,12 +263,15 @@ function GoalModal({ initial, onClose }: { initial: SavingsGoal | null; onClose:
 function AdjustModal({ goal, sign, onClose }: { goal: SavingsGoal; sign: 1 | -1; onClose: () => void }) {
   const { currency, run, setGoals, toast } = useApp();
   const [amount, setAmount] = useState('');
+  const [busy, setBusy] = useState(false);
   const v = evalSimpleAmount(amount);
   const valid = v !== null && v > 0 && (sign > 0 || v <= goal.saved);
 
   async function save() {
-    if (!valid) return;
+    if (!valid || busy) return;
+    setBusy(true);
     const list = await run(() => callHost<SavingsGoal[]>('goals.adjust', { id: goal.id, delta: sign * v! }), 'Objectif');
+    setBusy(false);
     if (!list) return;
     setGoals(list);
     toast(`${sign > 0 ? '+' : '−'}${formatMoney(v!, currency)} pour « ${goal.name} ».`);
@@ -280,7 +286,7 @@ function AdjustModal({ goal, sign, onClose }: { goal: SavingsGoal; sign: 1 | -1;
         <>
           <div className="grow" />
           <button className="btn btn-ghost" onClick={onClose}>Annuler</button>
-          <button className="btn btn-primary" onClick={save} disabled={!valid}>{sign > 0 ? 'Ajouter' : 'Retirer'}</button>
+          <button className="btn btn-primary" onClick={save} disabled={!valid || busy}>{busy ? 'Enregistrement…' : sign > 0 ? 'Ajouter' : 'Retirer'}</button>
         </>
       }
     >

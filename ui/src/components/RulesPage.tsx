@@ -13,8 +13,14 @@ import { Modal, Switch } from './ui';
 
 type RulesTab = 'caps' | 'radar' | 'installments' | 'transfers';
 
+function nextDayIso(iso: string): string {
+  const d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export function RulesPage() {
-  const { snapshot, year, month, currency, run, setSnapshot, toast, confirm } = useApp();
+  const { snapshot, allCategories, year, month, currency, run, setSnapshot, toast, confirm } = useApp();
   const [tab, setTab] = useState<RulesTab>('caps');
   const [ruleModal, setRuleModal] = useState<TransferRuleRecord | 'new' | null>(null);
   const [planModal, setPlanModal] = useState(false);
@@ -24,8 +30,8 @@ export function RulesPage() {
   const [smartRules, setSmartRules] = useState<CategorizationRule[]>([]);
   const [smartModal, setSmartModal] = useState<CategorizationRule | null>(null);
   const [recPrefill, setRecPrefill] = useState<{ name: string; categoryId: number; amount: number; frequency: 'monthly'; dayOfMonth: number; startDate: string } | null>(null);
-  const catById = useMemo(() => new Map(snapshot.categories.map((c) => [c.id, c])), [snapshot.categories]);
-  const spentByCat = useMemo(() => new Map(snapshot.rows.map((r) => [r.category.id, r.months[month - 1].total])), [snapshot.rows, month]);
+  const catById = useMemo(() => new Map(allCategories.map((c) => [c.id, c])), [allCategories]);
+  const cellByCat = useMemo(() => new Map(snapshot.rows.map((r) => [r.category.id, r.months[month - 1]])), [snapshot.rows, month]);
 
   useEffect(() => {
     let alive = true;
@@ -179,9 +185,10 @@ export function RulesPage() {
             <p className="faint">Aucune catégorie de dépense.</p>
           ) : (
             <div className="caps-grid">
-              {capCats.map((c) => (
-                <CapInput key={c.id} cat={c} spent={spentByCat.get(c.id) ?? 0} />
-              ))}
+              {capCats.map((c) => {
+                const cell = cellByCat.get(c.id);
+                return <CapInput key={c.id} cat={c} spent={cell?.total ?? 0} carry={c.rolloverEnabled ? cell?.rolloverCarry ?? 0 : 0} />;
+              })}
             </div>
           )}
         </section>
@@ -252,7 +259,7 @@ export function RulesPage() {
                               amount: sub.latestAmount,
                               frequency: 'monthly',
                               dayOfMonth: day,
-                              startDate: todayIso(),
+                              startDate: nextDayIso(todayIso()),
                             })
                           }
                         >
@@ -440,7 +447,7 @@ export function RulesPage() {
   );
 }
 
-function CapInput({ cat, spent }: { cat: CategoryRecord; spent: number }) {
+function CapInput({ cat, spent, carry }: { cat: CategoryRecord; spent: number; carry: number }) {
   const { year, currency, run, setSnapshot, toast } = useApp();
   const [value, setValue] = useState(toEditable(cat.monthlyBudget));
   useEffect(() => {
@@ -469,8 +476,9 @@ function CapInput({ cat, spent }: { cat: CategoryRecord; spent: number }) {
     toast(next ? `Report d’enveloppe activé sur ${cat.name}.` : `Report désactivé sur ${cat.name}.`);
   }
 
-  const pct = cat.monthlyBudget > 0 ? Math.min(100, Math.round((spent / cat.monthlyBudget) * 100)) : 0;
-  const over = cat.monthlyBudget > 0 && spent > cat.monthlyBudget;
+  const effectiveCap = Math.max(1, cat.monthlyBudget + carry);
+  const pct = cat.monthlyBudget > 0 ? Math.min(100, Math.round((spent / effectiveCap) * 100)) : 0;
+  const over = cat.monthlyBudget > 0 && spent > effectiveCap;
 
   return (
     <div className="cap">
@@ -535,12 +543,15 @@ function SmartRuleModal({
   const [categoryId, setCategoryId] = useState(initial.categoryId);
   const [cleanLabel, setCleanLabel] = useState(initial.cleanLabel);
   const [tag, setTag] = useState(initial.tag);
+  const [busy, setBusy] = useState(false);
   const cats = snapshot.categories.filter((c) => !c.isArchived);
 
   async function save() {
+    if (busy) return;
     if (!pattern.trim()) return toast('Indiquez un motif texte (ex. CARREFOUR, NETFLIX…).', { kind: 'error' });
     if (!categoryId) return toast('Choisissez une catégorie.', { kind: 'error' });
     const cat = cats.find((c) => c.id === categoryId);
+    setBusy(true);
     const res = await run(
       () =>
         callHost<CategorizationRule[]>('smartRules.upsert', {
@@ -555,6 +566,7 @@ function SmartRuleModal({
         }),
       'Enregistrement'
     );
+    setBusy(false);
     if (!res) return;
     toast('Smart Rule enregistrée.');
     onSaved(res);
@@ -567,7 +579,7 @@ function SmartRuleModal({
       footer={
         <>
           <button className="btn" onClick={onClose}>Annuler</button>
-          <button className="btn btn-primary" onClick={save}>Enregistrer</button>
+          <button className="btn btn-primary" onClick={save} disabled={busy}>{busy ? 'Enregistrement…' : 'Enregistrer'}</button>
         </>
       }
     >
