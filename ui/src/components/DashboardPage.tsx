@@ -462,28 +462,36 @@ export function DashboardPage() {
       </div>
   );
 
+  const forecastEnd = forecast && forecast.days.length > 0 ? forecast.days[forecast.days.length - 1] : null;
+
   const forecastBlock = (
     <section className="card">
-      <div className="row" style={{ gap: 12, marginBottom: 12, flexWrap: 'wrap' }}>
+      <div className="row" style={{ gap: 12, marginBottom: 10, flexWrap: 'wrap' }}>
         <div className="grow">
-          <div className="row" style={{ gap: 8 }}>
-            <h2 className="card-title">Prévision de trésorerie</h2>
-            {forecast?.belowThreshold && (
-              <span className="pill pill-neg">
-                <TrendingDown size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
-                Alerte sous {formatMoney(forecast.threshold, currency, { decimals: 'none' })} le {forecast.minBalanceDate ? formatShortDate(forecast.minBalanceDate) : ''}
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <h2 className="card-title" style={{ flex: 'none' }}>Prévision de trésorerie</h2>
+            {forecastEnd && (
+              <span className={`pill num ${forecast?.belowThreshold ? 'pill-neg' : 'pill-pos'}`}>
+                {forecast?.belowThreshold ? (
+                  <>
+                    <TrendingDown size={12} style={{ marginRight: 4 }} />
+                    Sous {formatMoney(forecast.threshold, currency, { decimals: 'none' })} le {forecast.minBalanceDate ? formatShortDate(forecast.minBalanceDate) : ''}
+                  </>
+                ) : (
+                  `Dans ${forecastDays} j : ${formatMoney(forecastEnd.projectedBalance, currency, { decimals: 'none' })}`
+                )}
               </span>
             )}
           </div>
           <p className="faint num" style={{ fontSize: 12, marginTop: 2 }}>
-            Combine solde actuel, récurrences, paiements en plusieurs fois et rythme variable moyen ({forecast ? formatMoney(forecast.dailyVariableAverage, currency) : '—'}/j).
+            Solde actuel + récurrences + échéances N× + rythme moyen ({forecast ? formatMoney(forecast.dailyVariableAverage, currency) : '—'}/j).
           </p>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          <label className="faint" style={{ fontSize: 12 }}>Seuil</label>
+          <label className="faint" style={{ fontSize: 12 }}>Alerte sous</label>
           <input
             className="input num"
-            style={{ width: 88, height: 34, fontSize: 13 }}
+            style={{ width: 82, height: 32, fontSize: 13 }}
             type="number"
             step="50"
             value={forecastThreshold}

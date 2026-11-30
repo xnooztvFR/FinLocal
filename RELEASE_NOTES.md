@@ -1,12 +1,9 @@
-### Nouveautés majeures — FinLocal v1.0.0
+### Nouveautés — FinLocal v1.1.0 (Refonte Ergonomie & UX)
 
-- **Multi-comptes & Patrimoine net** : suivez vos comptes (courant, commun, Livret A, LDDS, PEA, espèces, crédits), effectuez des virements internes neutres dans le budget et suivez l’évolution de votre patrimoine net sur 12 mois.
-- **Coffre-fort chiffré SQLCipher (AES-256)** : protégez votre base locale par code PIN / mot de passe, déverrouillez via **Windows Hello**, et activez le verrouillage automatique après inactivité.
-- **Précision comptable 100 % exacte** : migration automatique de la base vers des centimes entiers (`INTEGER`) sans erreur d’arrondi flottant.
-- **Prévision de trésorerie 30 / 90 jours** : anticipez votre solde jour par jour en combinant récurrences, échéances en N fois et rythme habituel, avec alerte sous seuil.
-- **Radar d’abonnements & Smart Rules** : détection automatique des abonnements récurrents, alertes de hausse de tarif, et apprentissage automatique de vos catégories lors des imports.
-- **Opérations ventilées (Split), Remboursements liés, `#tags` & Pièces jointes** : découpez une dépense sur plusieurs catégories, liez un remboursement pour le coût net réel, suivez vos projets par `#tag`, et joignez vos reçus/factures (avec suivi de garantie et OCR local Ollama Vision).
-- **Import bancaire universel (CSV, OFX, QFX, QIF)** : glisser-déposer direct dans la fenêtre, identifiant unique `FITID` sans doublon, et assistant de mapping manuel de colonnes CSV.
-- **Visualisations avancées & Export PDF natif** : diagramme de flux **Sankey**, heatmap calendrier annuelle, comparateur multi-années et export PDF en un clic.
-- **Assistant IA local Ollama v2** : réponses en streaming temps réel et interrogation directe de vos opérations, comptes, abonnements et objectifs (outils SQLite en lecture seule).
-- **Confort & Accessibilité** : mode Discrétion (`Ctrl+H`), palette de commandes universelle (`Ctrl+K` avec `>`), sélection multiple par lot dans Opérations, enveloppes reportables (Rollover), réorganisation Drag & Drop + Réel vs Budget + Copier/Coller dans Année, synthèse modulable et Focus Trap complet.
+- **Navigation affinée & densité équilibrée** : rail latéral plus fin avec outils rapides regroupés en bas (`Discret`, `Thème`, `Verrou`, `Réglages`) pour ne jamais déborder (même à 125 % / 150 % DPI), titres et cartes resserrés pour afficher beaucoup plus d’informations sans scroller.
+- **Retour rapide « Aujourd’hui »** : un bouton dédié dans l’en-tête de mois permet de revenir au mois courant en un clic après avoir parcouru votre historique.
+- **Saisie rapide `Ctrl+K` repensée** : onglets directs **Opération** · **Virement interne** · **Commandes**, puces de dates en un clic (`Aujourd’hui`, `Hier`, `Avant-hier`), accès direct à vos **6 catégories les plus utilisées**, et mémorisation automatique du dernier compte sélectionné.
+- **Page Opérations beaucoup plus pratique** : bouton **« + Ajouter »** visible, bascule **Ce mois / Toute l’année**, filtre par **Compte bancaire**, tri (date, montant, libellé), cases à cocher discrètes au survol + bouton *Tout sélectionner*, et **panneau de détail à 3 onglets** (`Général` · `Split` · `Reçus`) avec barre **Enregistrer** toujours fixe en bas et alerte si vous quittez sans enregistrer.
+- **Pages Règles & Analyse structurées par onglets** : fini le scroll interminable ! Accès direct aux **Plafonds** (avec toggle *Report* et barre de suivi intégrés), **Radar & Smart Rules**, **Paiements N fois**, **Virements calculés**, ainsi que **Vue d’ensemble**, **Sankey & Calendrier**, **Multi-années** et **Assistant IA**.
+- **Grille Année façon tableur Pro** : colonnes *Catégorie* et *Total* figées au scroll horizontal, navigation complète au clavier par flèches (`← ↑ ↓ →`) et édition directe des catégories au clic.
+- **Glisser-déposer global** : déposez un relevé `CSV`, `OFX`, `QFX` ou `QIF` n’importe où sur la fenêtre FinLocal pour lancer instantanément l’import.

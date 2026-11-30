@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, Upload, X } from 'lucide-react';
 import { callHost } from './api';
 import { normalizeCurrency } from './format';
 import {
@@ -31,6 +31,7 @@ import { OnboardingModal } from './components/OnboardingModal';
 import { UpdateModal } from './components/UpdateModal';
 import { VaultLockScreen } from './components/VaultLockScreen';
 import { WhatsNewModal } from './components/WhatsNewModal';
+import { ImportCsvModal } from './components/ImportCsvModal';
 
 const YearPage = lazy(() => import('./components/YearPage').then((m) => ({ default: m.YearPage })));
 const OperationsPage = lazy(() => import('./components/OperationsPage').then((m) => ({ default: m.OperationsPage })));
@@ -71,6 +72,9 @@ export function App() {
   const [tourOpen, setTourOpen] = useState(false);
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const [privacy, setPrivacy] = useState(false);
+  const [globalDrag, setGlobalDrag] = useState(false);
+  const [droppedFile, setDroppedFile] = useState<File | null>(null);
+  const dragDepth = useRef(0);
 
   const toastSeq = useRef(0);
   const settingsRef = useRef<AppSettings | null>(null);
@@ -298,6 +302,50 @@ export function App() {
     setTourOpen(true);
   }, []);
 
+  // Glisser-déposer global de relevés bancaires (.csv, .ofx, .qfx, .qif) partout dans la fenêtre
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+    const onEnter = (e: DragEvent) => {
+      if (!settingsRef.current?.onboarded || !hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth.current++;
+      setGlobalDrag(true);
+    };
+    const onOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+    };
+    const onLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      dragDepth.current = Math.max(0, dragDepth.current - 1);
+      if (dragDepth.current === 0) setGlobalDrag(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth.current = 0;
+      setGlobalDrag(false);
+      if (!settingsRef.current?.onboarded) return;
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+      if (/\.(csv|ofx|qfx|qif|txt)$/i.test(file.name)) {
+        setDroppedFile(file);
+      } else {
+        toast('Format non pris en charge ici. Déposez un relevé CSV, OFX, QFX ou QIF.', { kind: 'info' });
+      }
+    };
+    window.addEventListener('dragenter', onEnter);
+    window.addEventListener('dragover', onOver);
+    window.addEventListener('dragleave', onLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onEnter);
+      window.removeEventListener('dragover', onOver);
+      window.removeEventListener('dragleave', onLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [toast]);
+
   /* ───────────── Raccourcis globaux ───────────── */
 
   useEffect(() => {
@@ -446,6 +494,18 @@ export function App() {
       </div>
 
       {quickAdd && <QuickAddModal prefill={quickAdd} onClose={() => setQuickAdd(null)} />}
+
+      {droppedFile && <ImportCsvModal initialFile={droppedFile} onClose={() => setDroppedFile(null)} />}
+
+      {globalDrag && (
+        <div className="global-drop-overlay" aria-hidden="true">
+          <div className="global-drop-box">
+            <Upload size={34} />
+            <strong>Déposez votre relevé bancaire</strong>
+            <span>Formats acceptés : CSV, OFX, QFX, QIF</span>
+          </div>
+        </div>
+      )}
 
       {!settings!.onboarded && <OnboardingModal />}
 

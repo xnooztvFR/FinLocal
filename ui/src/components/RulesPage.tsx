@@ -8,11 +8,14 @@ import { installmentIndex } from './DashboardPage';
 import { InstallmentModal, multiplierLead, RuleModal } from './RuleModals';
 import { RecurringModal } from './GoalsPage';
 import { Select } from './Select';
-import { categoryOptions } from '../categories';
+import { catIcon, categoryOptions } from '../categories';
 import { Modal, Switch } from './ui';
+
+type RulesTab = 'caps' | 'radar' | 'installments' | 'transfers';
 
 export function RulesPage() {
   const { snapshot, year, month, currency, run, setSnapshot, toast, confirm } = useApp();
+  const [tab, setTab] = useState<RulesTab>('caps');
   const [ruleModal, setRuleModal] = useState<TransferRuleRecord | 'new' | null>(null);
   const [planModal, setPlanModal] = useState(false);
   const [showEnded, setShowEnded] = useState(false);
@@ -22,6 +25,7 @@ export function RulesPage() {
   const [smartModal, setSmartModal] = useState<CategorizationRule | null>(null);
   const [recPrefill, setRecPrefill] = useState<{ name: string; categoryId: number; amount: number; frequency: 'monthly'; dayOfMonth: number; startDate: string } | null>(null);
   const catById = useMemo(() => new Map(snapshot.categories.map((c) => [c.id, c])), [snapshot.categories]);
+  const spentByCat = useMemo(() => new Map(snapshot.rows.map((r) => [r.category.id, r.months[month - 1].total])), [snapshot.rows, month]);
 
   useEffect(() => {
     let alive = true;
@@ -71,6 +75,7 @@ export function RulesPage() {
       return { plan: p, firstIdx, lastIdx, paid, left: (p.totalMonths - paid) * p.monthlyAmount, ended: lastIdx < todayIdx };
     });
   }, [snapshot.installments, todayIdx]);
+  const activePlansCount = plans.filter((p) => !p.ended).length;
   const shown = plans.filter((p) => showEnded || !p.ended);
   const endedCount = plans.filter((p) => p.ended).length;
   const load = cols.map((c) => plans.reduce((s, p) => s + (c >= p.firstIdx && c <= p.lastIdx ? p.plan.monthlyAmount : 0), 0));
@@ -92,246 +97,28 @@ export function RulesPage() {
 
   const fixedCount = snapshot.categories.filter((c) => c.section === 'fixed' && !c.isArchived).length;
   const capCats = snapshot.categories.filter((c) => (showFixedCaps ? c.section !== 'income' : c.section === 'variable') && !c.isArchived);
+  const activeCapsCount = snapshot.categories.filter((c) => c.section !== 'income' && !c.isArchived && c.monthlyBudget > 0).length;
 
   return (
     <div className="page">
       <header className="page-head">
-        <h1 className="page-title grow">Règles & échéances</h1>
-      </header>
-
-      {/* Virements calculés */}
-      <section className="stack" data-tour="rules-section" style={{ gap: 12 }}>
-        <div className="row" style={{ alignItems: 'flex-end', gap: 16 }}>
-          <div className="grow">
-            <h2 className="section-title">Virements calculés</h2>
-            <p className="section-sub">Un montant recalculé chaque mois à partir de vos catégories, par exemple votre part d’un compte commun.</p>
-          </div>
-          <button className="btn" onClick={() => setRuleModal('new')}>
+        <div className="grow">
+          <div className="page-kicker">Plafonds, abonnements, échéances et automatismes</div>
+          <h1 className="page-title">Règles & automatismes</h1>
+        </div>
+        {tab === 'transfers' && (
+          <button className="btn btn-primary" onClick={() => setRuleModal('new')}>
             <Plus size={16} /> Créer un virement
           </button>
-        </div>
-
-        {snapshot.transferRules.length === 0 && (
-          <div className="card empty">
-            <strong>Aucun virement calculé</strong>
-            Exemple : « La moitié du loyer et des factures » pour savoir combien virer chaque mois sur un compte commun.
-          </div>
         )}
-
-        {snapshot.transferRules.map(({ rule, months }) => (
-          <article key={rule.id} className={`rule-card ${rule.isActive ? '' : 'off'}`}>
-            <Switch checked={rule.isActive} onChange={(v) => toggleRule(rule, v)} label={`${rule.isActive ? 'Mettre en pause' : 'Activer'} ${rule.name}`} />
-            <div className="grow rule-body">
-              <div style={{ fontSize: 16, fontWeight: 600 }}>{rule.name}</div>
-              <div className="rule-formula">
-                <span>{multiplierLead(rule.multiplier)}</span>
-                {rule.items.map((it, i) => (
-                  <span key={it.categoryId} className="row" style={{ gap: 6 }}>
-                    {(i > 0 || it.sign < 0) && <span className="op">{it.sign < 0 ? '−' : '+'}</span>}
-                    <span className={`chip ${it.sign < 0 ? 'minus' : ''}`}>{catById.get(it.categoryId)?.name ?? 'Catégorie supprimée'}</span>
-                  </span>
-                ))}
-              </div>
-              {rule.description && <div className="faint" style={{ fontSize: 13, marginTop: 8 }}>{rule.description}</div>}
-            </div>
-            <div className="rule-value num" style={{ textAlign: 'right' }}>
-              <div className="faint" style={{ fontSize: 13 }}>{rule.isActive ? `En ${MONTHS_LONG[month - 1]}` : 'En pause'}</div>
-              <div style={{ fontSize: 26, fontWeight: 600, letterSpacing: '-0.02em' }}>{formatMoney(months[month - 1], currency)}</div>
-            </div>
-            <button className="icon-btn" aria-label={`Modifier ${rule.name}`} title="Modifier" onClick={() => setRuleModal(rule)}>
-              <Pencil size={18} />
-            </button>
-          </article>
-        ))}
-      </section>
-
-      {/* Paiements en plusieurs fois */}
-      <section className="card">
-        <div className="row" style={{ alignItems: 'flex-end', gap: 16, marginBottom: 18 }}>
-          <div className="grow">
-            <h2 className="section-title">Paiements en plusieurs fois</h2>
-            <p className="section-sub">Chaque achat s’arrête tout seul après la dernière échéance.</p>
-          </div>
-          {endedCount > 0 && (
-            <button className="btn btn-ghost btn-sm" onClick={() => setShowEnded((v) => !v)}>
-              {showEnded ? 'Masquer les terminés' : `Afficher les terminés (${endedCount})`}
-            </button>
-          )}
-          <button className="btn" onClick={() => setPlanModal(true)}>
-            <Plus size={16} /> Ajouter un achat
+        {tab === 'installments' && (
+          <button className="btn btn-primary" onClick={() => setPlanModal(true)}>
+            <Plus size={16} /> Ajouter un achat N×
           </button>
-        </div>
-
-        {shown.length === 0 ? (
-          <div className="empty">
-            <strong>Aucun paiement en cours</strong>
-            Ajoutez un achat payé en 3, 4 ou 10 fois : chaque échéance sera comptée dans le bon mois.
-          </div>
-        ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <div style={{ minWidth: 900 }}>
-              <div className="timeline num">
-                <div style={{ height: 32 }} />
-                {cols.map((c) => (
-                  <div key={c} className={`mh ${c === todayIdx ? 'cur' : ''}`} title={`${capitalize(MONTHS_LONG[c % 12])} ${Math.floor(c / 12)}`}>
-                    {MONTHS_SHORT[c % 12]}
-                  </div>
-                ))}
-                <div className="mh" style={{ justifyContent: 'flex-end' }}>Reste à payer</div>
-              </div>
-
-              {shown.map(({ plan, paid, left }) => (
-                <div key={plan.id} className="timeline tl-row num">
-                  <div className="row" style={{ gap: 6, paddingRight: 8 }}>
-                    <div className="grow">
-                      <div style={{ fontSize: 15, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={plan.note || plan.name}>{plan.name}</div>
-                      <div className="muted" style={{ fontSize: 13 }}>
-                        {formatMoney(plan.monthlyAmount, currency, { decimals: 'auto' })} par mois, {paid} payé{paid > 1 ? 's' : ''} sur {plan.totalMonths}
-                      </div>
-                    </div>
-                    <button className="icon-btn" style={{ width: 32, height: 32 }} aria-label={`Supprimer ${plan.name}`} title="Supprimer" onClick={() => removePlan(plan)}>
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                  {cols.map((c) => {
-                    const k = installmentIndex(plan, Math.floor(c / 12), (c % 12) + 1);
-                    return (
-                      <div key={c} className="tl-bar" title={k ? `Paiement ${k} sur ${plan.totalMonths}` : undefined}>
-                        {k && <span className={c <= todayIdx ? 'paid' : ''} />}
-                      </div>
-                    );
-                  })}
-                  <div style={{ textAlign: 'right', fontSize: 15, fontWeight: 600 }}>{formatMoney(left, currency)}</div>
-                </div>
-              ))}
-
-              <div className="timeline tl-row num" style={{ minHeight: 52 }}>
-                <div className="muted" style={{ fontSize: 14, fontWeight: 600 }}>Total par mois</div>
-                {load.map((v, i) => (
-                  <div key={i} style={{ textAlign: 'center', fontSize: 13, fontWeight: 600, color: i === 0 ? 'var(--ink)' : 'var(--ink-2)' }}>
-                    {v ? formatMoney(v, currency, { decimals: 'none' }) : '—'}
-                  </div>
-                ))}
-                <div style={{ textAlign: 'right', fontSize: 15, fontWeight: 700 }}>{formatMoney(totalLeft, currency)}</div>
-              </div>
-            </div>
-          </div>
         )}
-      </section>
-
-      {/* Plafonds */}
-      <section className="card">
-        <div className="row" style={{ alignItems: 'flex-end', gap: 16, marginBottom: 16 }}>
-          <div className="grow">
-            <h2 className="section-title">Plafonds mensuels</h2>
-            <p className="section-sub">La synthèse vous prévient dès que 85 % du plafond est atteint. Laissez vide pour ne rien suivre.</p>
-          </div>
-          {fixedCount > 0 && (
-            <button className="btn btn-ghost btn-sm" onClick={() => setShowFixedCaps((v) => !v)}>
-              {showFixedCaps ? 'Dépenses courantes seulement' : 'Inclure les charges fixes'}
-            </button>
-          )}
-        </div>
-        {capCats.length === 0 ? (
-          <p className="faint">Aucune catégorie de dépense.</p>
-        ) : (
-          <div className="caps-grid">
-            {capCats.map((c) => (
-              <CapInput key={c.id} cat={c} />
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* #03 Radar d'abonnements & hausses silencieuses */}
-      <section className="card">
-        <div className="row" style={{ alignItems: 'flex-end', gap: 16, marginBottom: 16, flexWrap: 'wrap' }}>
-          <div className="grow">
-            <div className="row" style={{ gap: 8 }}>
-              <Radar size={18} style={{ color: 'var(--accent)' }} />
-              <h2 className="section-title">Radar d’abonnements</h2>
-              {subsPriceAlerts > 0 && (
-                <span className="pill pill-neg">
-                  <TrendingUp size={12} style={{ marginRight: 4 }} />
-                  {subsPriceAlerts} hausse{subsPriceAlerts > 1 ? 's' : ''} détectée{subsPriceAlerts > 1 ? 's' : ''}
-                </span>
-              )}
-            </div>
-            <p className="section-sub">Prélèvements mensuels détectés dans votre historique SQLite — hausses de tarif signalées automatiquement.</p>
-          </div>
-          {subs.length > 0 && (
-            <div className="num" style={{ textAlign: 'right' }}>
-              <div className="faint" style={{ fontSize: 12 }}>Coût annuel estimé</div>
-              <div style={{ fontSize: 20, fontWeight: 750 }}>{formatMoney(subsAnnualTotal, currency, { decimals: 'none' })}/an</div>
-            </div>
-          )}
-        </div>
-        {subs.length === 0 ? (
-          <p className="faint" style={{ fontSize: 14 }}>
-            Aucun abonnement récurrent détecté pour le moment (au moins 2 mois d’historique sur un même libellé sont nécessaires).
-          </p>
-        ) : (
-          <div className="stack" style={{ gap: 8 }}>
-            {subs.map((sub) => {
-              const cat = sub.categoryId ? catById.get(sub.categoryId) : undefined;
-              const day = Number(sub.lastDate.slice(8, 10)) || 1;
-              return (
-                <div key={sub.merchantKey} className="well row num" style={{ gap: 12, flexWrap: 'wrap' }}>
-                  <div className="grow" style={{ minWidth: 180 }}>
-                    <div className="row" style={{ gap: 8 }}>
-                      <strong style={{ fontSize: 15 }}>{sub.displayName}</strong>
-                      {sub.hasPriceIncrease && (
-                        <span className="pill pill-neg" style={{ fontSize: 11 }}>
-                          +{formatMoney(sub.latestAmount - sub.previousAmount, currency)}/mois
-                        </span>
-                      )}
-                      {sub.alreadyRecurring && <span className="pill pill-pos" style={{ fontSize: 11 }}>Déjà automatisé</span>}
-                    </div>
-                    <div className="faint" style={{ fontSize: 12 }}>
-                      {cat?.name ?? 'Non classé'} · {sub.occurrences} prélèvements · dernier le {formatShortDate(sub.lastDate)}
-                      {sub.hasPriceIncrease && ` (avant : ${formatMoney(sub.previousAmount, currency)})`}
-                    </div>
-                  </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontWeight: 700, fontSize: 15 }}>{formatMoney(sub.latestAmount, currency)}/mois</div>
-                    <div className="faint" style={{ fontSize: 12 }}>{formatMoney(sub.annualCost, currency, { decimals: 'none' })}/an</div>
-                  </div>
-                  {!sub.alreadyRecurring && (
-                    <button
-                      className="btn btn-sm btn-soft"
-                      onClick={() =>
-                        setRecPrefill({
-                          name: sub.displayName,
-                          categoryId: sub.categoryId ?? snapshot.categories.find((c) => c.section !== 'income' && !c.isArchived)?.id ?? 0,
-                          amount: sub.latestAmount,
-                          frequency: 'monthly',
-                          dayOfMonth: day,
-                          startDate: todayIso(),
-                        })
-                      }
-                    >
-                      <Repeat2 size={14} /> Automatiser
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* #02 Règles d'auto-catégorisation apprises (Smart Rules) */}
-      <section className="card">
-        <div className="row" style={{ alignItems: 'flex-end', gap: 16, marginBottom: 16, flexWrap: 'wrap' }}>
-          <div className="grow">
-            <div className="row" style={{ gap: 8 }}>
-              <Sparkles size={18} style={{ color: 'var(--accent)' }} />
-              <h2 className="section-title">Smart Rules (Auto-catégorisation)</h2>
-            </div>
-            <p className="section-sub">Règles mémorisées lors de vos imports bancaires et saisies — appliquées automatiquement aux nouveaux libellés.</p>
-          </div>
+        {tab === 'radar' && (
           <button
-            className="btn"
+            className="btn btn-primary"
             onClick={() =>
               setSmartModal({
                 id: 0,
@@ -345,42 +132,296 @@ export function RulesPage() {
               })
             }
           >
-            <Plus size={16} /> Ajouter une règle
+            <Plus size={16} /> Nouvelle Smart Rule
           </button>
-        </div>
-        {smartRules.length === 0 ? (
-          <p className="faint" style={{ fontSize: 14 }}>
-            Aucune règle apprise. Importez un relevé bancaire ou ajoutez une règle manuelle (ex. « CARREFOUR » → Courses).
-          </p>
-        ) : (
-          <div className="stack" style={{ gap: 8 }}>
-            {smartRules.map((r) => {
-              const cat = catById.get(r.categoryId);
-              return (
-                <div key={r.id} className="well row" style={{ gap: 12, opacity: r.isActive ? 1 : 0.55 }}>
-                  <Switch checked={r.isActive} onChange={(v) => toggleSmartRule(r, v)} label={`Activer règle ${r.pattern}`} />
-                  <div className="grow" style={{ minWidth: 160 }}>
-                    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                      <code style={{ fontWeight: 700, fontSize: 13 }}>{r.pattern}</code>
-                      <span className="faint">→</span>
-                      <span className="pill pill-accent">{cat?.name ?? 'Catégorie'}</span>
-                      {r.cleanLabel && <span className="faint" style={{ fontSize: 12 }}>Libellé : « {r.cleanLabel} »</span>}
-                      {r.tag && <span className="tag-inline">#{r.tag}</span>}
-                    </div>
-                  </div>
-                  <span className="faint num" style={{ fontSize: 12 }}>{r.hitCount}×</span>
-                  <button className="icon-btn" onClick={() => setSmartModal(r)} aria-label="Modifier la règle">
-                    <Pencil size={15} />
-                  </button>
-                  <button className="icon-btn" onClick={() => removeSmartRule(r)} aria-label="Supprimer la règle">
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
         )}
-      </section>
+      </header>
+
+      {/* Barre d'onglets structurée */}
+      <div className="page-tabs" role="tablist" aria-label="Sections Règles" data-tour="rules-section">
+        <button role="tab" aria-selected={tab === 'caps'} onClick={() => setTab('caps')}>
+          Plafonds & Enveloppes
+          <span className="tab-count num">{activeCapsCount}</span>
+        </button>
+        <button role="tab" aria-selected={tab === 'radar'} onClick={() => setTab('radar')}>
+          Radar & Smart Rules
+          {subsPriceAlerts > 0 ? (
+            <span className="tab-count alert num">{subsPriceAlerts} hausse{subsPriceAlerts > 1 ? 's' : ''}</span>
+          ) : (
+            <span className="tab-count num">{subs.length + smartRules.length}</span>
+          )}
+        </button>
+        <button role="tab" aria-selected={tab === 'installments'} onClick={() => setTab('installments')}>
+          Paiements N fois
+          <span className="tab-count num">{activePlansCount}</span>
+        </button>
+        <button role="tab" aria-selected={tab === 'transfers'} onClick={() => setTab('transfers')}>
+          Virements calculés
+          <span className="tab-count num">{snapshot.transferRules.length}</span>
+        </button>
+      </div>
+
+      {/* Onglet 1 : Plafonds & Rollover */}
+      {tab === 'caps' && (
+        <section className="card">
+          <div className="row" style={{ alignItems: 'center', gap: 14, marginBottom: 14, flexWrap: 'wrap' }}>
+            <div className="grow">
+              <h2 className="card-title">Plafonds mensuels</h2>
+              <p className="section-sub">Activez « Report » pour reporter le reliquat non dépensé sur le mois suivant (Rollover).</p>
+            </div>
+            {fixedCount > 0 && (
+              <button className="btn btn-sm" onClick={() => setShowFixedCaps((v) => !v)}>
+                {showFixedCaps ? 'Courantes seulement' : 'Inclure les charges fixes'}
+              </button>
+            )}
+          </div>
+          {capCats.length === 0 ? (
+            <p className="faint">Aucune catégorie de dépense.</p>
+          ) : (
+            <div className="caps-grid">
+              {capCats.map((c) => (
+                <CapInput key={c.id} cat={c} spent={spentByCat.get(c.id) ?? 0} />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Onglet 2 : Radar d'abonnements + Smart Rules */}
+      {tab === 'radar' && (
+        <div className="stack" style={{ gap: 16 }}>
+          <section className="card">
+            <div className="row" style={{ alignItems: 'flex-end', gap: 16, marginBottom: 14, flexWrap: 'wrap' }}>
+              <div className="grow">
+                <div className="row" style={{ gap: 8 }}>
+                  <Radar size={18} style={{ color: 'var(--accent)' }} />
+                  <h2 className="card-title" style={{ flex: 'none' }}>Radar d’abonnements</h2>
+                  {subsPriceAlerts > 0 && (
+                    <span className="pill pill-neg">
+                      <TrendingUp size={12} style={{ marginRight: 4 }} />
+                      {subsPriceAlerts} hausse{subsPriceAlerts > 1 ? 's' : ''} détectée{subsPriceAlerts > 1 ? 's' : ''}
+                    </span>
+                  )}
+                </div>
+                <p className="section-sub">Prélèvements mensuels détectés automatiquement dans votre historique local.</p>
+              </div>
+              {subs.length > 0 && (
+                <div className="num" style={{ textAlign: 'right' }}>
+                  <div className="faint" style={{ fontSize: 12 }}>Coût annuel estimé</div>
+                  <div style={{ fontSize: 19, fontWeight: 750 }}>{formatMoney(subsAnnualTotal, currency, { decimals: 'none' })}/an</div>
+                </div>
+              )}
+            </div>
+            {subs.length === 0 ? (
+              <p className="faint" style={{ fontSize: 13.5 }}>
+                Aucun abonnement récurrent détecté (au moins 2 mois d’historique sur un même libellé sont nécessaires).
+              </p>
+            ) : (
+              <div className="stack" style={{ gap: 8 }}>
+                {subs.map((sub) => {
+                  const cat = sub.categoryId ? catById.get(sub.categoryId) : undefined;
+                  const day = Number(sub.lastDate.slice(8, 10)) || 1;
+                  return (
+                    <div key={sub.merchantKey} className="well row num" style={{ gap: 12, flexWrap: 'wrap' }}>
+                      <div className="grow" style={{ minWidth: 180 }}>
+                        <div className="row" style={{ gap: 8 }}>
+                          <strong style={{ fontSize: 14.5 }}>{sub.displayName}</strong>
+                          {sub.hasPriceIncrease && (
+                            <span className="pill pill-neg" style={{ fontSize: 11 }}>
+                              +{formatMoney(sub.latestAmount - sub.previousAmount, currency)}/mois
+                            </span>
+                          )}
+                          {sub.alreadyRecurring && <span className="pill pill-pos" style={{ fontSize: 11 }}>Automatisé</span>}
+                        </div>
+                        <div className="faint" style={{ fontSize: 12 }}>
+                          {cat?.name ?? 'Non classé'} · {sub.occurrences} prélèvements · dernier le {formatShortDate(sub.lastDate)}
+                          {sub.hasPriceIncrease && ` (avant : ${formatMoney(sub.previousAmount, currency)})`}
+                        </div>
+                      </div>
+                      <div style={{ textAlign: 'right' }}>
+                        <div style={{ fontWeight: 700, fontSize: 14.5 }}>{formatMoney(sub.latestAmount, currency)}/mois</div>
+                        <div className="faint" style={{ fontSize: 12 }}>{formatMoney(sub.annualCost, currency, { decimals: 'none' })}/an</div>
+                      </div>
+                      {!sub.alreadyRecurring && (
+                        <button
+                          className="btn btn-sm btn-soft"
+                          onClick={() =>
+                            setRecPrefill({
+                              name: sub.displayName,
+                              categoryId: sub.categoryId ?? snapshot.categories.find((c) => c.section !== 'income' && !c.isArchived)?.id ?? 0,
+                              amount: sub.latestAmount,
+                              frequency: 'monthly',
+                              dayOfMonth: day,
+                              startDate: todayIso(),
+                            })
+                          }
+                        >
+                          <Repeat2 size={14} /> Automatiser
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="card">
+            <div className="row" style={{ alignItems: 'center', gap: 12, marginBottom: 12, flexWrap: 'wrap' }}>
+              <Sparkles size={17} style={{ color: 'var(--accent)' }} />
+              <div className="grow">
+                <h2 className="card-title">Smart Rules (Auto-catégorisation apprise)</h2>
+                <p className="section-sub">Mémorisées lors de vos imports bancaires et éditions — appliquées automatiquement aux futurs libellés.</p>
+              </div>
+            </div>
+            {smartRules.length === 0 ? (
+              <p className="faint" style={{ fontSize: 13.5 }}>
+                Aucune règle apprise. Importez un relevé ou cliquez sur « + Nouvelle Smart Rule » en haut à droite.
+              </p>
+            ) : (
+              <div className="stack" style={{ gap: 8 }}>
+                {smartRules.map((r) => {
+                  const cat = catById.get(r.categoryId);
+                  return (
+                    <div key={r.id} className="well row" style={{ gap: 10, opacity: r.isActive ? 1 : 0.55 }}>
+                      <Switch checked={r.isActive} onChange={(v) => toggleSmartRule(r, v)} label={`Activer règle ${r.pattern}`} />
+                      <div className="grow" style={{ minWidth: 160 }}>
+                        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                          <code style={{ fontWeight: 700, fontSize: 13 }}>{r.pattern}</code>
+                          <span className="faint">→</span>
+                          <span className="pill pill-accent">{cat?.name ?? 'Catégorie'}</span>
+                          {r.cleanLabel && <span className="faint" style={{ fontSize: 12 }}>« {r.cleanLabel} »</span>}
+                          {r.tag && <span className="tag-inline">#{r.tag}</span>}
+                        </div>
+                      </div>
+                      <span className="faint num" style={{ fontSize: 12 }}>{r.hitCount}×</span>
+                      <button className="icon-btn" onClick={() => setSmartModal(r)} aria-label="Modifier la règle">
+                        <Pencil size={15} />
+                      </button>
+                      <button className="icon-btn" onClick={() => removeSmartRule(r)} aria-label="Supprimer la règle">
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Onglet 3 : Paiements en N fois */}
+      {tab === 'installments' && (
+        <section className="card">
+          <div className="row" style={{ alignItems: 'center', gap: 14, marginBottom: 14, flexWrap: 'wrap' }}>
+            <div className="grow">
+              <h2 className="card-title">Paiements en plusieurs fois</h2>
+              <p className="section-sub">Chaque achat s’arrête tout seul après la dernière échéance.</p>
+            </div>
+            {endedCount > 0 && (
+              <button className="btn btn-ghost btn-sm" onClick={() => setShowEnded((v) => !v)}>
+                {showEnded ? 'Masquer les terminés' : `Afficher les terminés (${endedCount})`}
+              </button>
+            )}
+          </div>
+
+          {shown.length === 0 ? (
+            <div className="empty">
+              <strong>Aucun paiement en cours</strong>
+              Ajoutez un achat payé en 3, 4 ou 10 fois : chaque échéance sera comptée dans le bon mois.
+              <button className="btn btn-primary btn-sm" onClick={() => setPlanModal(true)}><Plus size={15} /> Ajouter un achat</button>
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <div style={{ minWidth: 860 }}>
+                <div className="timeline num">
+                  <div style={{ height: 30 }} />
+                  {cols.map((c) => (
+                    <div key={c} className={`mh ${c === todayIdx ? 'cur' : ''}`} title={`${capitalize(MONTHS_LONG[c % 12])} ${Math.floor(c / 12)}`}>
+                      {MONTHS_SHORT[c % 12]}
+                    </div>
+                  ))}
+                  <div className="mh" style={{ justifyContent: 'flex-end' }}>Reste à payer</div>
+                </div>
+
+                {shown.map(({ plan, paid, left }) => (
+                  <div key={plan.id} className="timeline tl-row num">
+                    <div className="row" style={{ gap: 6, paddingRight: 8 }}>
+                      <div className="grow" style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 14.5, fontWeight: 600 }} className="ellipsis" title={plan.note || plan.name}>{plan.name}</div>
+                        <div className="muted" style={{ fontSize: 12.5 }}>
+                          {formatMoney(plan.monthlyAmount, currency, { decimals: 'auto' })}/mois · {paid}/{plan.totalMonths}
+                        </div>
+                      </div>
+                      <button className="icon-btn" style={{ width: 30, height: 30 }} aria-label={`Supprimer ${plan.name}`} title="Supprimer" onClick={() => removePlan(plan)}>
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                    {cols.map((c) => {
+                      const k = installmentIndex(plan, Math.floor(c / 12), (c % 12) + 1);
+                      return (
+                        <div key={c} className="tl-bar" title={k ? `Paiement ${k} sur ${plan.totalMonths}` : undefined}>
+                          {k && <span className={c <= todayIdx ? 'paid' : ''} />}
+                        </div>
+                      );
+                    })}
+                    <div style={{ textAlign: 'right', fontSize: 14.5, fontWeight: 600 }}>{formatMoney(left, currency)}</div>
+                  </div>
+                ))}
+
+                <div className="timeline tl-row num" style={{ minHeight: 46 }}>
+                  <div className="muted" style={{ fontSize: 13.5, fontWeight: 600 }}>Total par mois</div>
+                  {load.map((v, i) => (
+                    <div key={i} style={{ textAlign: 'center', fontSize: 12.5, fontWeight: 600, color: i === 0 ? 'var(--ink)' : 'var(--ink-2)' }}>
+                      {v ? formatMoney(v, currency, { decimals: 'none' }) : '—'}
+                    </div>
+                  ))}
+                  <div style={{ textAlign: 'right', fontSize: 14.5, fontWeight: 700 }}>{formatMoney(totalLeft, currency)}</div>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Onglet 4 : Virements calculés */}
+      {tab === 'transfers' && (
+        <section className="stack" style={{ gap: 10 }}>
+          {snapshot.transferRules.length === 0 ? (
+            <div className="card empty">
+              <strong>Aucun virement calculé</strong>
+              Exemple : « 50 % du loyer et des factures » pour savoir combien virer chaque mois sur un compte commun.
+              <button className="btn btn-primary btn-sm" onClick={() => setRuleModal('new')}><Plus size={15} /> Créer un virement</button>
+            </div>
+          ) : (
+            snapshot.transferRules.map(({ rule, months }) => (
+              <article key={rule.id} className={`rule-card ${rule.isActive ? '' : 'off'}`}>
+                <Switch checked={rule.isActive} onChange={(v) => toggleRule(rule, v)} label={`${rule.isActive ? 'Mettre en pause' : 'Activer'} ${rule.name}`} />
+                <div className="grow rule-body">
+                  <div style={{ fontSize: 15.5, fontWeight: 650 }}>{rule.name}</div>
+                  <div className="rule-formula">
+                    <span>{multiplierLead(rule.multiplier)}</span>
+                    {rule.items.map((it, i) => (
+                      <span key={it.categoryId} className="row" style={{ gap: 6 }}>
+                        {(i > 0 || it.sign < 0) && <span className="op">{it.sign < 0 ? '−' : '+'}</span>}
+                        <span className={`chip ${it.sign < 0 ? 'minus' : ''}`}>{catById.get(it.categoryId)?.name ?? 'Catégorie supprimée'}</span>
+                      </span>
+                    ))}
+                  </div>
+                  {rule.description && <div className="faint" style={{ fontSize: 12.5, marginTop: 6 }}>{rule.description}</div>}
+                </div>
+                <div className="rule-value num" style={{ textAlign: 'right' }}>
+                  <div className="faint" style={{ fontSize: 12.5 }}>{rule.isActive ? `En ${MONTHS_LONG[month - 1]}` : 'En pause'}</div>
+                  <div style={{ fontSize: 22, fontWeight: 700, letterSpacing: '-0.02em' }}>{formatMoney(months[month - 1], currency)}</div>
+                </div>
+                <button className="icon-btn" aria-label={`Modifier ${rule.name}`} title="Modifier" onClick={() => setRuleModal(rule)}>
+                  <Pencil size={17} />
+                </button>
+              </article>
+            ))
+          )}
+        </section>
+      )}
 
       {ruleModal && <RuleModal initial={ruleModal === 'new' ? null : ruleModal} onClose={() => setRuleModal(null)} />}
       {planModal && <InstallmentModal onClose={() => setPlanModal(false)} />}
@@ -394,6 +435,87 @@ export function RulesPage() {
             setSmartModal(null);
           }}
         />
+      )}
+    </div>
+  );
+}
+
+function CapInput({ cat, spent }: { cat: CategoryRecord; spent: number }) {
+  const { year, currency, run, setSnapshot, toast } = useApp();
+  const [value, setValue] = useState(toEditable(cat.monthlyBudget));
+  useEffect(() => {
+    setValue(toEditable(cat.monthlyBudget));
+  }, [cat.monthlyBudget]);
+
+  async function save() {
+    const v = value.trim() === '' ? 0 : evalSimpleAmount(value);
+    if (v === null || v < 0) {
+      toast('Plafond illisible.', { kind: 'error' });
+      setValue(toEditable(cat.monthlyBudget));
+      return;
+    }
+    if (Math.abs(v - cat.monthlyBudget) < 0.005) return;
+    const res = await run(() => callHost<{ snapshot: YearSnapshot }>('categories.upsert', { category: { ...cat, monthlyBudget: v }, year }), 'Plafond');
+    if (!res) return;
+    setSnapshot(res.snapshot);
+    toast(v ? `Plafond ${cat.name} : ${formatMoney(v, currency, { decimals: 'auto' })}` : `Plafond ${cat.name} retiré.`);
+  }
+
+  async function toggleRollover() {
+    const next = !cat.rolloverEnabled;
+    const res = await run(() => callHost<{ snapshot: YearSnapshot }>('categories.upsert', { category: { ...cat, rolloverEnabled: next }, year }), 'Rollover');
+    if (!res) return;
+    setSnapshot(res.snapshot);
+    toast(next ? `Report d’enveloppe activé sur ${cat.name}.` : `Report désactivé sur ${cat.name}.`);
+  }
+
+  const pct = cat.monthlyBudget > 0 ? Math.min(100, Math.round((spent / cat.monthlyBudget) * 100)) : 0;
+  const over = cat.monthlyBudget > 0 && spent > cat.monthlyBudget;
+
+  return (
+    <div className="cap">
+      <div className="row" style={{ gap: 8 }}>
+        <span style={{ fontFamily: 'var(--emoji)' }}>{catIcon(cat)}</span>
+        <span className="grow ellipsis" style={{ fontWeight: 600, fontSize: 14 }}>{cat.name}</span>
+        {cat.monthlyBudget > 0 && (
+          <button
+            type="button"
+            className={`tag-chip ${cat.rolloverEnabled ? 'active' : ''}`}
+            style={{ fontSize: 11, padding: '2px 7px' }}
+            onClick={toggleRollover}
+            title="Reporter automatiquement le reliquat non dépensé au mois suivant"
+          >
+            Report
+          </button>
+        )}
+      </div>
+      <div className="row" style={{ gap: 4, alignItems: 'baseline' }}>
+        <input
+          inputMode="decimal"
+          value={value}
+          placeholder="—"
+          aria-label={`Plafond ${cat.name}`}
+          onChange={(e) => setValue(e.target.value)}
+          onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+            if (e.key === 'Escape') {
+              setValue(toEditable(cat.monthlyBudget));
+              (e.target as HTMLInputElement).blur();
+            }
+          }}
+        />
+        <span className="faint" style={{ fontSize: 14 }}>{currencySymbol(currency)}</span>
+      </div>
+      {cat.monthlyBudget > 0 && (
+        <div className="stack" style={{ gap: 4 }}>
+          <div className="progress" style={{ height: 4 }}>
+            <span style={{ width: `${pct}%`, background: over ? 'var(--neg)' : 'var(--accent)' }} />
+          </div>
+          <span className="faint num" style={{ fontSize: 11.5 }}>
+            {formatMoney(spent, currency, { decimals: 'none' })} dépensés ce mois ({pct} %)
+          </span>
+        </div>
       )}
     </div>
   );
@@ -468,50 +590,5 @@ function SmartRuleModal({
         </label>
       </div>
     </Modal>
-  );
-}
-
-function CapInput({ cat }: { cat: CategoryRecord }) {
-  const { year, currency, run, setSnapshot, toast } = useApp();
-  const [value, setValue] = useState(toEditable(cat.monthlyBudget));
-  useEffect(() => {
-    setValue(toEditable(cat.monthlyBudget));
-  }, [cat.monthlyBudget]);
-
-  async function save() {
-    const v = value.trim() === '' ? 0 : evalSimpleAmount(value);
-    if (v === null || v < 0) {
-      toast('Plafond illisible.', { kind: 'error' });
-      setValue(toEditable(cat.monthlyBudget));
-      return;
-    }
-    if (Math.abs(v - cat.monthlyBudget) < 0.005) return;
-    const res = await run(() => callHost<{ snapshot: YearSnapshot }>('categories.upsert', { category: { ...cat, monthlyBudget: v }, year }), 'Plafond');
-    if (!res) return;
-    setSnapshot(res.snapshot);
-    toast(v ? `Plafond ${cat.name} : ${formatMoney(v, currency, { decimals: 'auto' })}` : `Plafond ${cat.name} retiré.`);
-  }
-
-  return (
-    <label className="cap">
-      {cat.name}
-      <span className="row" style={{ gap: 4, alignItems: 'baseline' }}>
-        <input
-          inputMode="decimal"
-          value={value}
-          placeholder="—"
-          onChange={(e) => setValue(e.target.value)}
-          onBlur={save}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-            if (e.key === 'Escape') {
-              setValue(toEditable(cat.monthlyBudget));
-              (e.target as HTMLInputElement).blur();
-            }
-          }}
-        />
-        <span className="faint" style={{ fontSize: 15 }}>{currencySymbol(currency)}</span>
-      </span>
-    </label>
   );
 }

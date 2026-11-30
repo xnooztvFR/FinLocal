@@ -165,40 +165,88 @@ export function IconTile({ icon: Icon, color, size = 28 }: { icon: React.Compone
   );
 }
 
-/** Rendu Markdown minimal et 100 % sûr (sans injection HTML) : titres, **gras**, `code`, listes à puces. */
+/** Rendu Markdown complet et 100 % sûr (sans HTML injecté) : titres, **gras**, *italique*, ~~barré~~, `code`, liens, citations et listes. */
 export function MiniMarkdown({ text }: { text: string }) {
   const inline = (line: string) =>
-    line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
-      if (part.startsWith('**') && part.endsWith('**')) return <strong key={i}>{part.slice(2, -2)}</strong>;
-      if (part.startsWith('`') && part.endsWith('`'))
-        return (
-          <code key={i} style={{ background: 'var(--panel-2)', padding: '1px 5px', borderRadius: 6, fontSize: '0.9em' }}>
-            {part.slice(1, -1)}
-          </code>
-        );
-      return <span key={i}>{part}</span>;
-    });
+    line
+      .split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\([^)]+\))/g)
+      .map((part, i) => {
+        if (!part) return null;
+        if (part.startsWith('**') && part.endsWith('**')) return <strong key={i}>{part.slice(2, -2)}</strong>;
+        if (part.startsWith('*') && part.endsWith('*') && part.length > 2) return <em key={i}>{part.slice(1, -1)}</em>;
+        if (part.startsWith('~~') && part.endsWith('~~')) return <del key={i} style={{ opacity: 0.65 }}>{part.slice(2, -2)}</del>;
+        if (part.startsWith('`') && part.endsWith('`'))
+          return (
+            <code
+              key={i}
+              style={{
+                background: 'var(--panel)',
+                border: '1px solid var(--line)',
+                padding: '1px 5px',
+                borderRadius: 6,
+                fontSize: '0.88em',
+                fontWeight: 600,
+              }}
+            >
+              {part.slice(1, -1)}
+            </code>
+          );
+        const link = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+        if (link) return <strong key={i} style={{ color: 'var(--accent-ink)' }}>{link[1]}</strong>;
+        return <span key={i}>{part}</span>;
+      });
+
   return (
-    <div style={{ whiteSpace: 'normal', display: 'flex', flexDirection: 'column', gap: 3 }}>
+    <div style={{ whiteSpace: 'normal', display: 'flex', flexDirection: 'column', gap: 5 }}>
       {text.split(/\r?\n/).map((raw, i) => {
         const line = raw.trimEnd();
-        if (!line.trim()) return <div key={i} style={{ height: 5 }} />;
-        const h = line.match(/^#{1,6}\s+(.*)$/);
-        if (h)
+        if (!line.trim()) return <div key={i} style={{ height: 4 }} />;
+        if (/^-{3,}$/.test(line.trim())) return <hr key={i} style={{ border: 0, borderTop: '1px solid var(--line)', margin: '6px 0' }} />;
+        const h = line.match(/^(#{1,6})\s+(.*)$/);
+        if (h) {
+          const level = h[1].length;
           return (
-            <div key={i} style={{ fontFamily: 'var(--display)', fontWeight: 700, fontSize: 15.5, margin: '6px 0 2px' }}>
-              {inline(h[1])}
+            <div
+              key={i}
+              style={{
+                fontFamily: 'var(--display)',
+                fontWeight: 750,
+                fontSize: level <= 2 ? 17 : 15,
+                margin: '6px 0 2px',
+                color: 'var(--ink)',
+              }}
+            >
+              {inline(h[2])}
             </div>
           );
-        const li = line.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
-        if (li)
+        }
+        const quote = line.match(/^>\s?(.*)$/);
+        if (quote) {
           return (
-            <div key={i} style={{ display: 'flex', gap: 8, paddingLeft: 4 }}>
-              <span style={{ opacity: 0.6 }}>•</span>
-              <span>{inline(li[1])}</span>
+            <div
+              key={i}
+              style={{
+                borderLeft: '3px solid var(--accent)',
+                paddingLeft: 10,
+                color: 'var(--ink-2)',
+                fontSize: '0.95em',
+              }}
+            >
+              {inline(quote[1])}
             </div>
           );
-        return <div key={i}>{inline(line)}</div>;
+        }
+        const li = line.match(/^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$/);
+        if (li) {
+          const indent = Math.min(24, Math.floor(li[1].length / 2) * 14);
+          return (
+            <div key={i} style={{ display: 'flex', gap: 8, paddingLeft: 4 + indent, lineHeight: 1.5 }}>
+              <span style={{ color: 'var(--accent)', fontWeight: 800, flex: 'none' }}>•</span>
+              <span>{inline(li[2])}</span>
+            </div>
+          );
+        }
+        return <div key={i} style={{ lineHeight: 1.5 }}>{inline(line)}</div>;
       })}
     </div>
   );

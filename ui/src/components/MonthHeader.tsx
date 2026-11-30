@@ -33,7 +33,16 @@ export function MonthHeader({ kicker }: { kicker?: string }) {
     else setMonth(m);
   }
 
+  const now = new Date();
+  const isTodayMonth = year === now.getFullYear() && month === now.getMonth() + 1;
   const maxAbs = Math.max(1, ...snapshot.months.map((m) => Math.abs(m.netSavings)));
+
+  function goToday() {
+    const ty = now.getFullYear();
+    const tm = now.getMonth() + 1;
+    if (ty !== year) changeYear(ty, tm);
+    else setMonth(tm);
+  }
 
   return (
     <div className="month-head" ref={ref}>
@@ -42,17 +51,26 @@ export function MonthHeader({ kicker }: { kicker?: string }) {
         <button className="month-title-btn" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-label="Choisir le mois">
           <h1 className="page-title">
             {capitalize(MONTHS_LONG[month - 1])} <span className="soft num">{year}</span>
-            <ChevronDown size={26} className="chev" />
+            <ChevronDown size={20} className="chev" />
           </h1>
         </button>
       </div>
       <div className="month-arrows">
         <button onClick={() => step(-1)} aria-label="Mois précédent" title="Mois précédent (Page préc.)">
-          <ChevronLeft size={18} />
+          <ChevronLeft size={16} />
         </button>
         <button onClick={() => step(1)} aria-label="Mois suivant" title="Mois suivant (Page suiv.)">
-          <ChevronRight size={18} />
+          <ChevronRight size={16} />
         </button>
+        {!isTodayMonth && (
+          <button
+            className="today-pill"
+            onClick={goToday}
+            title={`Revenir à ${MONTHS_LONG[now.getMonth()]} ${now.getFullYear()}`}
+          >
+            Aujourd’hui
+          </button>
+        )}
       </div>
 
       {open && (

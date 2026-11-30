@@ -415,6 +415,7 @@ export function YearPage() {
           onCommit={commit}
           onCancel={() => setEditing(null)}
           onPickMonth={setMonth}
+          onOpenCategory={(c) => setCatModal(c)}
           onPasteCell={pasteCellValue}
           onReorder={reorderWithinSection}
         />
@@ -696,6 +697,7 @@ function FullGrid({
   onCommit,
   onCancel,
   onPickMonth,
+  onOpenCategory,
   onPasteCell,
   onReorder,
 }: {
@@ -708,6 +710,7 @@ function FullGrid({
   onCommit: (draft: string, next?: 'down' | 'right' | 'up') => void;
   onCancel: () => void;
   onPickMonth: (m: number) => void;
+  onOpenCategory: (c: CategoryRecord) => void;
   onPasteCell: (catId: number, mo: number, value: number) => Promise<void>;
   onReorder: (section: CategorySection, draggedId: number, targetId: number) => Promise<void>;
 }) {
@@ -715,10 +718,35 @@ function FullGrid({
   const [copiedVal, setCopiedVal] = useState<number | null>(null);
   const [dragRow, setDragRow] = useState<{ id: number; section: CategorySection } | null>(null);
   const [dragTarget, setDragTarget] = useState<number | null>(null);
+  const gridRef = useRef<HTMLTableElement>(null);
+  const flatCatIds = useMemo(() => sections.flatMap((s) => s.rows.map((r) => r.category.id)), [sections]);
   const fmt = (v: number) => (v === 0 ? '—' : formatMoney(v, currency, { decimals: 'auto' }));
+
+  function focusCell(catId: number, mo: number) {
+    const btn = gridRef.current?.querySelector<HTMLButtonElement>(`button[data-cell="${catId}-${mo}"]`);
+    btn?.focus();
+    btn?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
 
   function handleCellKeyDown(e: React.KeyboardEvent, row: CategoryYearRow, mo: number) {
     const val = row.months[mo - 1].total;
+    if (e.key === 'ArrowRight' && mo < 12) {
+      e.preventDefault();
+      focusCell(row.category.id, mo + 1);
+      return;
+    }
+    if (e.key === 'ArrowLeft' && mo > 1) {
+      e.preventDefault();
+      focusCell(row.category.id, mo - 1);
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const idx = flatCatIds.indexOf(row.category.id);
+      const nextId = flatCatIds[e.key === 'ArrowDown' ? idx + 1 : idx - 1];
+      if (nextId !== undefined) focusCell(nextId, mo);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
       e.preventDefault();
       setCopiedVal(val);
@@ -738,21 +766,21 @@ function FullGrid({
   }
 
   return (
-    <section className="card" style={{ padding: '12px 20px 16px', overflowX: 'auto' }}>
+    <section className="card" style={{ padding: '12px 18px 16px', overflowX: 'auto' }}>
       <div className="row" style={{ marginBottom: 10, gap: 10, flexWrap: 'wrap' }}>
         <span className="faint" style={{ fontSize: 12 }}>
-          Glissez une catégorie pour la réordonner · Ctrl+C / Ctrl+V pour copier-coller une cellule.
+          Flèches ←↑↓→ pour naviguer · Entrée pour éditer · Ctrl+C / Ctrl+V · Glisser-déposer pour réordonner.
         </span>
         <div className="grow" />
         <label className="row" style={{ gap: 8, fontSize: 13, cursor: 'pointer', fontWeight: 550 }}>
-          <input type="checkbox" checked={showBudgetDiff} onChange={onToggleBudgetDiff} />
+          <input type="checkbox" checked={showBudgetDiff} onChange={onToggleBudgetDiff} style={{ accentColor: 'var(--accent)' }} />
           <span>Afficher les écarts vs plafonds</span>
         </label>
       </div>
-      <table className="full-grid">
+      <table className="full-grid" ref={gridRef}>
         <thead>
           <tr>
-            <th style={{ minWidth: 200 }}>Catégorie</th>
+            <th className="sticky-col" style={{ minWidth: 190 }}>Catégorie</th>
             {MONTHS_SHORT.map((m, i) => (
               <th key={m} className={i + 1 === month ? 'cur' : ''}>
                 <button className="link-btn" style={{ color: 'inherit', fontSize: 12, fontWeight: 600 }} onClick={() => onPickMonth(i + 1)}>
@@ -760,14 +788,14 @@ function FullGrid({
                 </button>
               </th>
             ))}
-            <th>Total</th>
+            <th className="sticky-end">Total</th>
           </tr>
         </thead>
         <tbody>
           {sections.map((sec) => (
             <Fragment key={sec.section}>
               <tr>
-                <td colSpan={14} style={{ paddingTop: 14, height: 44, fontWeight: 600, fontSize: 14 }}>
+                <td colSpan={14} style={{ paddingTop: 12, height: 38, fontWeight: 600, fontSize: 13.5 }}>
                   <span className="row" style={{ gap: 8 }}>
                     <span className="dot" style={{ background: sectionColorVar(sec.section) }} />
                     {sectionLabel(sec.section)}
@@ -800,10 +828,17 @@ function FullGrid({
                     setDragTarget(null);
                   }}
                 >
-                  <td style={{ fontWeight: 500 }}>
+                  <td className="sticky-col" style={{ fontWeight: 500 }}>
                     <span className="row" style={{ gap: 6 }}>
                       <GripVertical size={13} className="faint" style={{ cursor: 'grab', flexShrink: 0 }} />
-                      <span>{row.category.name}</span>
+                      <button
+                        className="link-btn ellipsis"
+                        style={{ color: 'var(--ink)', fontWeight: 550, fontSize: 13.5, textAlign: 'left' }}
+                        onClick={() => onOpenCategory(row.category)}
+                        title="Modifier la catégorie"
+                      >
+                        {row.category.name}
+                      </button>
                     </span>
                   </td>
                   {row.months.map((c, i) => {
@@ -818,6 +853,7 @@ function FullGrid({
                         ) : (
                           <button
                             className="gcell"
+                            data-cell={`${row.category.id}-${i + 1}`}
                             onClick={() => onEdit(row, i + 1)}
                             onKeyDown={(e) => handleCellKeyDown(e, row, i + 1)}
                             style={c.total === 0 ? { color: 'var(--ink-3)' } : undefined}
@@ -837,32 +873,29 @@ function FullGrid({
                       </td>
                     );
                   })}
-                  <td style={{ fontWeight: 600 }}>{fmt(row.annualTotal)}</td>
+                  <td className="sticky-end" style={{ fontWeight: 650 }}>{fmt(row.annualTotal)}</td>
                 </tr>
               ))}
               <tr className="total">
-                <td>Total</td>
+                <td className="sticky-col">Total</td>
                 {sec.monthTotals.map((v, i) => (
                   <td key={i} className={i + 1 === month ? 'cur' : ''} style={{ paddingRight: 14 }}>{fmt(v)}</td>
                 ))}
-                <td>{fmt(sec.total)}</td>
+                <td className="sticky-end">{fmt(sec.total)}</td>
               </tr>
             </Fragment>
           ))}
           <tr className="total" style={{ borderTop: '2px solid var(--line-strong)' }}>
-            <td>Épargne</td>
+            <td className="sticky-col">Épargne</td>
             {snapshot.months.map((m, i) => (
               <td key={i} className={i + 1 === month ? 'cur' : ''} style={{ paddingRight: 14, color: m.netSavings < 0 ? 'var(--neg)' : 'var(--pos)' }}>
                 {fmt(m.netSavings)}
               </td>
             ))}
-            <td style={{ color: snapshot.annual.netSavings < 0 ? 'var(--neg)' : 'var(--pos)' }}>{fmt(snapshot.annual.netSavings)}</td>
+            <td className="sticky-end" style={{ color: snapshot.annual.netSavings < 0 ? 'var(--neg)' : 'var(--pos)' }}>{fmt(snapshot.annual.netSavings)}</td>
           </tr>
         </tbody>
       </table>
-      <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>
-        Cliquez une cellule pour saisir. Tab passe au mois suivant, Entrée à la ligne suivante. Ctrl+C / Ctrl+V copie et colle un montant. Le point bleu signale des opérations datées.
-      </p>
     </section>
   );
 }

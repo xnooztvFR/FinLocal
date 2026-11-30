@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, FileText, Sliders, Upload } from 'lucide-react';
 import { callHost } from '../api';
 import { formatMoney, formatShortDate } from '../format';
@@ -36,8 +36,9 @@ interface PreviewResponse {
   rawPreview?: RawCsvPreview | null;
 }
 
-export function ImportCsvModal({ onClose }: { onClose: () => void }) {
+export function ImportCsvModal({ onClose, initialFile }: { onClose: () => void; initialFile?: File | null }) {
   const { snapshot, accounts, refreshAccounts, currency, year, setSnapshot, toast, run } = useApp();
+  const initialConsumed = useRef(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [fileName, setFileName] = useState('');
   const [format, setFormat] = useState('CSV');
@@ -135,6 +136,14 @@ export function ImportCsvModal({ onClose }: { onClose: () => void }) {
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (initialFile && !initialConsumed.current) {
+      initialConsumed.current = true;
+      handleDroppedFile(initialFile);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFile]);
 
   async function applyManualMapping() {
     setBusy(true);

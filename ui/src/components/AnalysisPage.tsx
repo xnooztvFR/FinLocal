@@ -32,9 +32,12 @@ interface Insight {
   action?: { label: string; run: () => void };
 }
 
+type AnalysisTab = 'overview' | 'flows' | 'multiyear' | 'ai';
+
 export function AnalysisPage() {
   const { snapshot, month, year, currency, navigate, ollama, settings, refreshOllama, run, toast } = useApp();
   const last = lastElapsedMonth(year);
+  const [tab, setTab] = useState<AnalysisTab>('overview');
   const [multiYear, setMultiYear] = useState<MultiYearSummary[]>([]);
   const [heatmap, setHeatmap] = useState<DailyHeatmapPoint[]>([]);
   const [pdfBusy, setPdfBusy] = useState(false);
@@ -161,16 +164,33 @@ export function AnalysisPage() {
           <MonthHeader kicker="Calculé sur votre ordinateur" />
         </div>
         <button className="btn no-print" onClick={exportPdf} disabled={pdfBusy}>
-          <FileDown size={16} /> {pdfBusy ? 'Génération PDF…' : 'Exporter en PDF'}
+          <FileDown size={15} /> {pdfBusy ? 'Génération PDF…' : 'Exporter en PDF'}
         </button>
       </header>
 
-      <div className="dash-grid" data-tour="analysis-board">
-        <div className="stack" style={{ gap: 20 }}>
+      <div className="page-tabs no-print" role="tablist" aria-label="Sections Analyse" data-tour="analysis-board">
+        <button role="tab" aria-selected={tab === 'overview'} onClick={() => setTab('overview')}>
+          Vue d’ensemble
+        </button>
+        <button role="tab" aria-selected={tab === 'flows'} onClick={() => setTab('flows')}>
+          Flux (Sankey) & Calendrier
+        </button>
+        <button role="tab" aria-selected={tab === 'multiyear'} onClick={() => setTab('multiyear')}>
+          Multi-années
+          {multiYear.length > 0 && <span className="tab-count num">{multiYear.length}</span>}
+        </button>
+        <button role="tab" aria-selected={tab === 'ai'} onClick={() => setTab('ai')}>
+          <Sparkles size={13} /> Assistant IA
+          {aiReady && <span className="tab-count" style={{ background: 'var(--pos-soft)', color: 'var(--pos)' }}>Prêt</span>}
+        </button>
+      </div>
+
+      {tab === 'overview' && (
+        <div className="dash-grid">
           <section className="card">
             <div className="card-head">
               <h2 className="card-title">Bilan de {MONTHS_LONG[month - 1]}</h2>
-              <span className="faint" style={{ fontSize: 13 }}>Calculé sur cet ordinateur</span>
+              <span className="faint" style={{ fontSize: 12.5 }}>100 % local</span>
             </div>
             {insights.length === 0 ? (
               <div className="empty">
@@ -185,17 +205,17 @@ export function AnalysisPage() {
                     <div
                       className="ic"
                       style={{
-                        background: i.tone === 'pos' ? 'var(--pos-wash)' : i.tone === 'neg' ? 'var(--neg-wash)' : 'var(--sunk)',
+                        background: i.tone === 'pos' ? 'var(--pos-soft)' : i.tone === 'neg' ? 'var(--neg-soft)' : 'var(--panel-2)',
                         color: i.tone === 'pos' ? 'var(--pos)' : i.tone === 'neg' ? 'var(--neg)' : 'var(--ink-2)',
                       }}
                     >
-                      <Icon size={18} />
+                      <Icon size={17} />
                     </div>
                     <div className="grow num">
-                      <div style={{ fontSize: 15, fontWeight: 600 }}>{i.title}</div>
-                      <div className="muted" style={{ fontSize: 14, marginTop: 2 }}>{i.text}</div>
+                      <div style={{ fontSize: 14.5, fontWeight: 600 }}>{i.title}</div>
+                      <div className="muted" style={{ fontSize: 13.5, marginTop: 2 }}>{i.text}</div>
                       {i.action && (
-                        <button className="link-btn no-print" style={{ marginTop: 6 }} onClick={i.action.run}>
+                        <button className="link-btn no-print" style={{ marginTop: 4, fontSize: 13 }} onClick={i.action.run}>
                           {i.action.label}
                         </button>
                       )}
@@ -209,34 +229,54 @@ export function AnalysisPage() {
           <section className="card">
             <div className="card-head">
               <h2 className="card-title">Revenus et dépenses {year}</h2>
-              <span className="row faint" style={{ fontSize: 12, gap: 6 }}><span className="dot" style={{ background: 'color-mix(in srgb, var(--sec-income) 45%, transparent)' }} />Revenus</span>
+              <span className="row faint" style={{ fontSize: 12, gap: 6 }}><span className="dot" style={{ background: 'color-mix(in srgb, var(--sec-income) 55%, transparent)' }} />Revenus</span>
               <span className="row faint" style={{ fontSize: 12, gap: 6 }}><span className="dot" style={{ background: 'var(--accent)' }} />Dépenses</span>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gap: 8, alignItems: 'end', paddingTop: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gap: 6, alignItems: 'end', paddingTop: 12 }}>
               {snapshot.months.map((x, i) => {
                 const exp = x.totalFixed + x.totalVariable;
                 return (
                   <div
                     key={i}
                     className="stack"
-                    style={{ alignItems: 'center', gap: 8 }}
+                    style={{ alignItems: 'center', gap: 6 }}
                     title={`${capitalize(MONTHS_LONG[i])} : revenus ${formatMoney(x.totalIncome, currency)}, dépenses ${formatMoney(exp, currency)}`}
                   >
-                    <div className="row" style={{ height: 150, alignItems: 'flex-end', gap: 4 }}>
-                      <span style={{ width: 12, height: Math.max(3, (x.totalIncome / maxBar) * 150), borderRadius: '4px 4px 2px 2px', background: 'color-mix(in srgb, var(--sec-income) 45%, transparent)' }} />
-                      <span style={{ width: 12, height: Math.max(3, (exp / maxBar) * 150), borderRadius: '4px 4px 2px 2px', background: 'var(--accent)', opacity: i + 1 > last ? 0.35 : 1 }} />
+                    <div className="row" style={{ height: 150, alignItems: 'flex-end', gap: 3 }}>
+                      <span style={{ width: 10, height: Math.max(3, (x.totalIncome / maxBar) * 150), borderRadius: '4px 4px 2px 2px', background: 'color-mix(in srgb, var(--sec-income) 55%, transparent)' }} />
+                      <span style={{ width: 10, height: Math.max(3, (exp / maxBar) * 150), borderRadius: '4px 4px 2px 2px', background: 'var(--accent)', opacity: i + 1 > last ? 0.35 : 1 }} />
                     </div>
-                    <span style={{ fontSize: 12, fontWeight: i + 1 === month ? 700 : 500, color: i + 1 === month ? 'var(--ink)' : 'var(--ink-3)' }}>{MONTHS_SHORT[i]}</span>
+                    <span style={{ fontSize: 11.5, fontWeight: i + 1 === month ? 700 : 500, color: i + 1 === month ? 'var(--ink)' : 'var(--ink-3)' }}>{MONTHS_SHORT[i]}</span>
                   </div>
                 );
               })}
             </div>
           </section>
         </div>
+      )}
 
-        <section className="card no-print" style={{ display: 'flex', flexDirection: 'column', minHeight: 520 }}>
+      {tab === 'flows' && (
+        <div className="stack" style={{ gap: 16 }}>
+          <SankeySection year={year} currency={currency} />
+          <HeatmapSection year={year} points={heatmap} currency={currency} />
+        </div>
+      )}
+
+      {tab === 'multiyear' && (
+        multiYear.length > 0 ? (
+          <MultiYearSection rows={multiYear} currency={currency} activeYear={year} />
+        ) : (
+          <div className="card empty">
+            <strong>Pas encore d’historique multi-années</strong>
+            Les comparaisons apparaîtront dès que vous aurez des données sur une ou plusieurs années.
+          </div>
+        )
+      )}
+
+      {tab === 'ai' && (
+        <section className="card no-print" style={{ display: 'flex', flexDirection: 'column', minHeight: 540 }}>
           <div className="card-head">
-            <h2 className="card-title">Assistant local v2</h2>
+            <h2 className="card-title">Assistant local Ollama v2</h2>
             {aiReady && <span className="pill pill-neutral" style={{ fontSize: 12 }}><Sparkles size={12} /> {ollama!.selectedModel}</span>}
           </div>
           {aiReady ? (
@@ -247,9 +287,9 @@ export function AnalysisPage() {
                 <Sparkles size={22} />
               </div>
               <strong>Assistant local facultatif (Streaming + SQL)</strong>
-              <span style={{ maxWidth: 360 }}>
+              <span style={{ maxWidth: 420 }}>
                 {!settings.aiEnabled
-                  ? 'L’assistant est désactivé. Le bilan et les graphiques fonctionnent sans lui.'
+                  ? 'L’assistant est désactivé. Toutes les analyses, graphiques et bilans fonctionnent sans lui.'
                   : ollama?.available
                     ? 'Ollama est lancé mais aucun modèle n’est installé. Dans un terminal : ollama pull qwen2.5:7b'
                     : 'Installez Ollama pour discuter de votre budget avec une IA qui interroge votre base locale en lecture seule.'}
@@ -267,12 +307,7 @@ export function AnalysisPage() {
             </div>
           )}
         </section>
-      </div>
-
-      {/* #12 Visualisations avancées : Sankey, Heatmap annuelle, Multi-années */}
-      <SankeySection year={year} currency={currency} />
-      <HeatmapSection year={year} points={heatmap} currency={currency} />
-      {multiYear.length > 0 && <MultiYearSection rows={multiYear} currency={currency} activeYear={year} />}
+      )}
     </div>
   );
 }
