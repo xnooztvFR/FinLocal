@@ -215,14 +215,14 @@ dotnet test tests\FinLocal.Tests\FinLocal.Tests.csproj
 dotnet build FinLocal.slnx -c Release
 
 # Générer un installeur Setup.exe en local
-.\tools\pack_release.ps1 -Version 1.2.0
+.\tools\pack_release.ps1 -Version 1.3.0
 ```
 
 ### Publier une version
 
 ```powershell
-git tag -a v1.2.0 -m "FinLocal v1.2.0"
-git push origin v1.2.0
+git tag -a v1.3.0 -m "FinLocal v1.3.0"
+git push origin v1.3.0
 ```
 
 Le workflow GitHub Actions (`.github/workflows/release.yml`) compile l’interface, exécute les tests, publie l’application autonome `win-x64`, génère le paquet Velopack + `SHA256SUMS.txt` et crée la release GitHub.

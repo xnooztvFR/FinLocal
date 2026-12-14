@@ -1,13 +1,12 @@
 import { Sparkles } from 'lucide-react';
 import { MiniMarkdown, Modal } from './ui';
 
-export const CURRENT_RELEASE_NOTES = `### FinLocal 1.2 — Qualité, Sécurité & Stabilité
+export const CURRENT_RELEASE_NOTES = `### FinLocal 1.3 — Nouveau design « Verre »
 
-- **Sécurité du Coffre-fort renforcée** : nettoyage immédiat de tout fichier temporaire après chiffrement AES-256, vérification réelle de l’identité Windows pour Windows Hello, et purge complète de la mémoire au verrouillage.
-- **Excel 100 % sûr** : importer un classeur Excel depuis les Paramètres préserve désormais vos autres années, comptes, objectifs, récurrences et pièces jointes ; l’export inclut les catégories *Variables* dans les formules de virements calculés.
-- **Intégrité comptable** : les règles de virement en pause restent visibles pour être réactivées, les remboursements liés ne disparaissent plus à la suppression d’une dépense, et les virements internes ne faussent plus le graphique journalier ni les totaux d’Opérations.
-- **Import bancaire plus fiable** : glisser-déposer sans accents cassés (UTF-8 / Windows-1252), détection intelligente de l’en-tête CSV, et corrections OFX/QIF.
-- **Polish UI/UX** : réparation des barres/couleurs manquantes, alignement des cartes statistiques d’Opérations, touche \`Échap\` qui ferme uniquement la liste déroulante ouverte, conversation **Assistant IA** conservée en changeant d’onglet, et anti double-clic sur les modales.`;
+- **Une interface en verre** : un fond d’ambiance aux halos indigo, ciel, émeraude et violet dérive lentement derrière l’application ; le rail et les cartes deviennent des vitres dépolies, en clair comme en sombre.
+- **Des contrôles vivants** : le bouton **+** est un bouton de verre, et les sélecteurs (période, fréquence, thème, vues) déplacent leur sélection comme une lentille de verre — on peut même la faire glisser.
+- **Notifications repensées** : elles arrivent en douceur, s’empilent et s’ouvrent en liste d’un clic ; balayez-les pour les fermer ou atteignez-les au clavier avec \`F6\`. Le bouton **Annuler** est toujours là.
+- **Rien ne change sous le capot** : vos données, vos règles et vos réglages restent exactement les mêmes.`;
 
 export function WhatsNewModal({ version, onClose }: { version: string; onClose: () => void }) {
   return (
@@ -15,7 +14,7 @@ export function WhatsNewModal({ version, onClose }: { version: string; onClose: 
       title={`Quoi de neuf dans FinLocal ${version}`}
       wide
       onClose={onClose}
-      headExtra={<span className="pill pill-accent"><Sparkles size={12} /> Correctifs</span>}
+      headExtra={<span className="pill pill-accent"><Sparkles size={12} /> Nouveau design</span>}
       footer={
         <>
           <div className="grow" />
