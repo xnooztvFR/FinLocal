@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import path from 'node:path';
 
 /** Injecte une Content-Security-Policy stricte uniquement dans le build de production (WebView2 finlocal.app). */
@@ -19,7 +20,8 @@ function productionCspPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), productionCspPlugin()],
+  plugins: [react(), tailwindcss(), productionCspPlugin()],
+  resolve: { alias: { '@': path.resolve(import.meta.dirname, 'src') } },
   base: './',
   server: {
     port: 5175,

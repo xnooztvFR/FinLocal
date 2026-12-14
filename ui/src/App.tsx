@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Info, Upload, X } from 'lucide-react';
+import { AlertCircle, Upload } from 'lucide-react';
+import { GlassToaster, toast as glassToast } from '@/components/liquid-glass/glass-toast';
 import { callHost } from './api';
 import { normalizeCurrency } from './format';
 import {
@@ -43,10 +44,6 @@ const AnalysisPage = lazy(() => import('./components/AnalysisPage').then((m) => 
 const SettingsPage = lazy(() => import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const GuidedTour = lazy(() => import('./components/GuidedTour').then((m) => ({ default: m.GuidedTour })));
 
-interface ToastItem extends ToastOptions {
-  id: number;
-  msg: string;
-}
 
 const UPDATE_RECHECK_MS = 4 * 60 * 60 * 1000;
 const LAST_SEEN_VER_KEY = 'fl.lastSeenVersion';
@@ -60,7 +57,6 @@ export function App() {
   const [page, setPage] = useState<PageId>('dashboard');
   const [month, setMonth] = useState(() => new Date().getMonth() + 1);
   const [navState, setNavState] = useState<NavigateOptions>({});
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmState, setConfirmState] = useState<(ConfirmOptions & { resolve: (v: boolean) => void }) | null>(null);
   const [quickAdd, setQuickAdd] = useState<QuickAddPrefill | null>(null);
   const [ollama, setOllama] = useState<OllamaStatus | null>(null);
@@ -80,23 +76,22 @@ export function App() {
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const dragDepth = useRef(0);
 
-  const toastSeq = useRef(0);
   const settingsRef = useRef<AppSettings | null>(null);
   settingsRef.current = settings;
 
   /* ───────────── Toasts / confirm ───────────── */
 
-  const dismissToast = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
-
-  const toast = useCallback(
-    (msg: string, opts: ToastOptions = {}) => {
-      const id = ++toastSeq.current;
-      setToasts((t) => [...t.slice(-2), { id, msg, ...opts }]);
-      const ms = opts.duration ?? (opts.action ? 7000 : opts.kind === 'error' ? 6000 : 3500);
-      window.setTimeout(() => dismissToast(id), ms);
-    },
-    [dismissToast]
-  );
+  // Toasts : GlassToaster du kit Liquid Glass (pile, balayage, F6, annonces lecteurs d'écran).
+  const toast = useCallback((msg: string, opts: ToastOptions = {}) => {
+    const duration = opts.duration ?? (opts.action ? 7000 : opts.kind === 'error' ? 6000 : 3500);
+    const options = {
+      duration,
+      action: opts.action ? { label: opts.action.label, onAction: () => opts.action!.run() } : undefined,
+    };
+    if (opts.kind === 'error') glassToast.error(msg, options);
+    else if (opts.kind === 'info') glassToast.info(msg, options);
+    else glassToast.success(msg, options);
+  }, []);
 
   const confirm = useCallback(
     (opts: ConfirmOptions) => new Promise<boolean>((resolve) => setConfirmState({ ...opts, resolve })),
@@ -118,7 +113,12 @@ export function App() {
 
   /* ───────────── Hôte ───────────── */
 
-  const applyTheme = (theme: string) => document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
+  const applyTheme = (theme: string) => {
+    const root = document.documentElement;
+    root.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
+    // La classe .dark sert au kit Liquid Glass (ton du verre clair).
+    root.classList.toggle('dark', theme === 'dark');
+  };
 
   useEffect(() => {
     document.documentElement.setAttribute('data-privacy', privacy ? 'true' : 'false');
@@ -586,27 +586,13 @@ export function App() {
 
       {showUpdate && updateInfo && <UpdateModal info={updateInfo} onSkip={() => setUpdateDismissed(true)} />}
 
-      <div className="toasts" aria-live="polite">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind === 'error' ? 'error' : ''}`} role={t.kind === 'error' ? 'alert' : 'status'}>
-            {t.kind === 'error' ? <AlertCircle size={17} /> : t.kind === 'info' ? <Info size={17} /> : <CheckCircle2 size={17} />}
-            <span className="grow">{t.msg}</span>
-            {t.action && (
-              <button
-                onClick={() => {
-                  t.action!.run();
-                  dismissToast(t.id);
-                }}
-              >
-                {t.action.label}
-              </button>
-            )}
-            <button aria-label="Fermer la notification" style={{ width: 32, padding: 0, background: 'transparent' }} onClick={() => dismissToast(t.id)}>
-              <X size={15} />
-            </button>
-          </div>
-        ))}
-      </div>
+      <GlassToaster
+        side="bottom"
+        align="center"
+        title="Notifications"
+        aria-label="Notifications"
+        labels={{ less: 'Réduire', clear: 'Effacer' }}
+      />
     </AppContext.Provider>
   );
 }

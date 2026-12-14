@@ -1238,3 +1238,97 @@ input[type='date']::-webkit-calendar-picker-indicator, input[type='month']::-web
   font-size: 13.5px;
   color: var(--ink-2);
 }
+
+/* ═════════════════════════ Refonte « Verre » (Liquid Glass) ═════════════════════════
+ * Un fond d'ambiance (halos indigo, ciel, émeraude, violet ; jamais d'orange) dérive lentement
+ * derrière l'app ; rail, cartes et barres sont des vitres dépolies posées dessus ; les contrôles
+ * (bouton +, segments, toasts) sont le verre du kit `components/liquid-glass`.
+ */
+:root {
+  --ambient-base: #EEF0F8;
+  --ambient-1: rgba(99, 102, 241, 0.34);  /* indigo */
+  --ambient-2: rgba(56, 189, 248, 0.30);  /* ciel */
+  --ambient-3: rgba(16, 185, 129, 0.24);  /* émeraude */
+  --ambient-4: rgba(168, 85, 247, 0.22);  /* violet */
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass-strong: rgba(255, 255, 255, 0.78);
+  --glass-edge: rgba(255, 255, 255, 0.75);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1px 2px rgba(30, 27, 75, 0.05), 0 18px 40px -22px rgba(30, 27, 75, 0.30);
+}
+[data-theme='dark'] {
+  --ambient-base: #090A12;
+  --ambient-1: rgba(79, 70, 229, 0.55);
+  --ambient-2: rgba(14, 165, 233, 0.30);
+  --ambient-3: rgba(5, 150, 105, 0.30);
+  --ambient-4: rgba(147, 51, 234, 0.34);
+  --glass: rgba(24, 24, 38, 0.58);
+  --glass-strong: rgba(22, 22, 34, 0.80);
+  --glass-edge: rgba(255, 255, 255, 0.08);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.3), 0 22px 48px -22px rgba(0, 0, 0, 0.75);
+}
+
+html { background: var(--ambient-base); }
+body, #root { background: transparent; }
+
+.ambient-backdrop {
+  position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background-color: var(--ambient-base);
+  background-image:
+    radial-gradient(42% 52% at 10% 6%, var(--ambient-1), transparent 70%),
+    radial-gradient(38% 48% at 90% 10%, var(--ambient-2), transparent 70%),
+    radial-gradient(46% 56% at 80% 94%, var(--ambient-4), transparent 72%),
+    radial-gradient(36% 44% at 20% 90%, var(--ambient-3), transparent 70%);
+  background-size: 140% 140%;
+  animation: ambient-drift 48s ease-in-out infinite alternate;
+}
+@keyframes ambient-drift {
+  0% { background-position: 0% 0%; }
+  50% { background-position: 60% 30%; }
+  100% { background-position: 100% 100%; }
+}
+
+/* Vitres : rail, cartes, barres d'onglets. */
+.rail,
+.card {
+  background: var(--glass);
+  border-color: var(--glass-edge);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(22px) saturate(150%);
+}
+.rail { background: var(--glass-strong); border-radius: 24px; }
+.card { border-radius: 22px; }
+.rail-item { border-radius: 999px; }
+.rail-item.active {
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: inset 0 1px 0 #fff, 0 4px 14px -6px rgba(30, 27, 75, 0.3);
+}
+[data-theme='dark'] .rail-item.active {
+  background: rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 18px -8px rgba(0, 0, 0, 0.6);
+}
+.rail-item:hover:not(.active), .rail-util:hover:not(.active) { background: rgba(127, 127, 160, 0.12); }
+.rail-util { border-radius: 999px; }
+.rail-item .dot-badge { box-shadow: 0 0 0 2px var(--glass-strong); }
+
+/* Boutons : pilules ; neutres translucides, principal en dégradé indigo. */
+.btn { border-radius: 999px; }
+.btn-sm { border-radius: 999px; }
+.btn:not(.btn-primary):not(.btn-ink):not(.btn-dark):not(.btn-danger):not(.btn-ghost) {
+  background: var(--glass); border-color: var(--glass-edge); backdrop-filter: blur(14px);
+}
+.btn:not(.btn-primary):not(.btn-ink):not(.btn-dark):not(.btn-danger):not(.btn-ghost):hover:not(:disabled) { background: var(--glass-strong); }
+.btn-primary {
+  background: linear-gradient(180deg, #6366F1, #4F46E5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 8px 20px -10px rgba(79, 70, 229, 0.7);
+}
+.btn-primary:hover:not(:disabled) { background: linear-gradient(180deg, #7072F5, #5B54F0); }
+
+/* Onglets de page : barre-pilule dépolie. */
+.page-tabs {
+  background: var(--glass-strong) !important;
+  border: 1px solid var(--glass-edge) !important;
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(22px) saturate(150%);
+  border-radius: 999px !important;
+}
+.page-tabs button { border-radius: 999px !important; }
