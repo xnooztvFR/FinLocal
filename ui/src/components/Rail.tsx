@@ -1,4 +1,5 @@
 import { ArrowDownUp, CalendarDays, Eye, EyeOff, Home, Landmark, LineChart, Lock, Moon, Plus, Repeat2, SlidersHorizontal, Sun, Target } from 'lucide-react';
+import { GlassButton } from '@/components/liquid-glass';
 import type { PageId } from '../store';
 import { useApp } from '../store';
 
@@ -21,14 +22,17 @@ export function Rail({ page, alerts }: { page: PageId; alerts: number }) {
     <div className="rail-wrap">
       <nav className="rail" data-tour="rail-nav" aria-label="Navigation principale">
         <img src="./finlocal-icon.png" alt="FinLocal" className="rail-logo" />
-        <button
-          className="rail-add"
+        {/* Action principale : verre teinté indigo (kit Liquid Glass). */}
+        <GlassButton
+          material="tinted"
+          size="lg"
+          className="mb-1.5 w-12 !px-0 bg-indigo-600 text-white"
           onClick={() => openQuickAdd()}
           aria-label="Ajouter une opération (Ctrl K)"
           title="Ajouter ou commande (Ctrl K)"
         >
-          <Plus size={20} strokeWidth={2.4} />
-        </button>
+          <Plus strokeWidth={2.4} />
+        </GlassButton>
 
         <div className="rail-nav-list">
           {NAV.map((n, i) => {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
+import { GlassTabs } from '@/components/liquid-glass';
 
 /* ───────────── Modal ───────────── */
 
@@ -117,15 +118,8 @@ export function Segmented<T extends string>({
   onChange: (v: T) => void;
   label: string;
 }) {
-  return (
-    <div className="seg" role="group" aria-label={label}>
-      {options.map((o) => (
-        <button key={o.value} aria-pressed={value === o.value} onClick={() => onChange(o.value)}>
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
+  // Refonte « Verre » : la sélection voyage comme une lentille de verre (GlassTabs du kit).
+  return <GlassTabs<T> aria-label={label} value={value} onValueChange={onChange} options={options} size="lg" className="flex-none" />;
 }
 
 /* ───────────── Logo ───────────── */
